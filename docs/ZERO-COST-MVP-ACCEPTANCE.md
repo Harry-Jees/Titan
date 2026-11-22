@@ -5,7 +5,7 @@
 - [x] RAG ingestion balances OSINT and general knowledge records.
 - [x] Optional OSINT feed failures are isolated from the main indexing pipeline.
 - [x] Research crawler work adds resumable frontier, aggregate budgets and sitemap bounds.
-- [x] URL validation includes public-address policy, malformed URL checks and budget-boundary regressions.
+- [x] URL validation includes public-address policy, malformed URL checks, ASCII/C1 control-character rejection and budget-boundary regressions.
 - [x] CI covers Python tests, TypeScript typecheck/tests and Wrangler dry-run.
 
 ## Acceptance gates

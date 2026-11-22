@@ -61,6 +61,8 @@ class CrawlerPolicyTests(unittest.TestCase):
             "https://example.org/a\\b",
             "https://example.org/a\tb",
             "https://example.org/a\x7fb",
+            "https://example.org/a\x80b",
+            "https://example.org/a\x9fb",
         ):
             with self.subTest(candidate=candidate):
                 self.assertEqual(resolve_public_url(candidate).reason, "malformed_url")
