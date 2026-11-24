@@ -58,11 +58,11 @@ class CrawlerPolicyTests(unittest.TestCase):
         self.assertFalse(resolve_public_url("https://example.org:bad/").allowed)
         for candidate in (
             "https://example.org/a b",
-            "https://example.org/a\\b",
-            "https://example.org/a\\tb",
-            "https://example.org/a\\x7fb",
-            "https://example.org/a\\x80b",
-            "https://example.org/a\\x9fb",
+            "https://example.org/a" + chr(92) + "b",
+            "https://example.org/a" + chr(9) + "b",
+            "https://example.org/a" + chr(127) + "b",
+            "https://example.org/a" + chr(128) + "b",
+            "https://example.org/a" + chr(159) + "b",
         ):
             with self.subTest(candidate=candidate):
                 self.assertEqual(resolve_public_url(candidate).reason, "malformed_url")
