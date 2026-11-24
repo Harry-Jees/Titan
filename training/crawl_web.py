@@ -38,6 +38,7 @@ MAX_RUN_SECONDS=CONFIG.max_run_seconds
 MAX_HOSTS=CONFIG.max_hosts_per_run
 RECRAWL_INTERVAL=CONFIG.recrawl_interval_seconds
 MAX_QUEUE_SIZE=CONFIG.max_queue_size
+MAX_VALIDATOR_ENTRIES=MAX_QUEUE_SIZE
 TOTAL_BYTES=0
 STARTED_AT=time.monotonic()
 REQUESTED_HOSTS:set[str]=set()
@@ -188,7 +189,60 @@ def build_frontier(
     return queue
 
 
-def request_once(url:str):
+def _safe_validator(value: object, limit: int) -> str:
+    if not isinstance(value, str):
+        return ""
+    candidate = value.strip()
+    if not candidate or len(candidate) > limit:
+        return ""
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in candidate):
+        return ""
+    return candidate
+
+
+def conditional_headers(validators: object) -> dict[str, str]:
+    """Build bounded conditional GET headers from a trusted local checkpoint."""
+    if not isinstance(validators, dict):
+        return {}
+    headers = {}
+    etag = _safe_validator(validators.get("etag"), 1024)
+    modified = _safe_validator(validators.get("last_modified"), 128)
+    if etag:
+        headers["If-None-Match"] = etag
+    if modified:
+        headers["If-Modified-Since"] = modified
+    return headers
+
+
+def merge_http_validators(
+    previous: object,
+    response_headers: object,
+    *,
+    preserve_missing: bool = False,
+) -> dict[str, str]:
+    """Keep only bounded ETag/Last-Modified values from an HTTP response."""
+    previous_values = previous if isinstance(previous, dict) else {}
+    headers = response_headers if hasattr(response_headers, "get") else {}
+    result = {}
+    for header, key, limit in (
+        ("ETag", "etag", 1024),
+        ("Last-Modified", "last_modified", 128),
+    ):
+        value = headers.get(header)
+        if value is None and preserve_missing:
+            value = previous_values.get(key)
+        candidate = _safe_validator(value, limit)
+        if candidate:
+            result[key] = candidate
+    return result
+
+
+def request_once(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    response_metadata: dict[str, str] | None = None,
+):
     global TOTAL_BYTES, BUDGET_EXHAUSTED
 
     if BUDGET_EXHAUSTED or time.monotonic() - STARTED_AT >= MAX_RUN_SECONDS:
@@ -214,8 +268,24 @@ def request_once(url:str):
     LAST_HIT[host]=time.monotonic()
     response=None
     try:
-        response=safe_get(SESSION,url,timeout=TIMEOUT,stream=True,
-                          max_redirects=5,same_host_redirects=True)
+        request_options = {
+            "timeout": TIMEOUT,
+            "stream": True,
+            "max_redirects": 5,
+            "same_host_redirects": True,
+        }
+        if headers:
+            request_options["headers"] = headers
+        response = safe_get(SESSION, url, **request_options)
+        if response_metadata is not None:
+            for header in ("ETag", "Last-Modified"):
+                value = response.headers.get(header)
+                if value is not None:
+                    response_metadata[header] = value
+        if response.status_code == 304:
+            final = response.url
+            response.close()
+            return None, final, 304
         if response.status_code!=200:
             code=response.status_code; response.close(); return None,None,code
         ctype=response.headers.get("content-type","").lower()
@@ -324,6 +394,14 @@ def main():
     seen_urls=set(state.get("seen_urls",[]))
     seen_hashes=set(state.get("seen_hashes",[]))
     last_crawled_at=dict(state.get("last_crawled_at",{})) if isinstance(state.get("last_crawled_at",{}),dict) else {}
+    raw_validators = state.get("http_validators", {})
+    http_validators = {}
+    if isinstance(raw_validators, dict):
+        for validator_url, values in list(raw_validators.items())[-MAX_VALIDATOR_ENTRIES:]:
+            normalized_url = clean_url(validator_url) if isinstance(validator_url, str) else ""
+            normalized_values = merge_http_validators(values, {}, preserve_missing=True)
+            if normalized_url and normalized_values:
+                http_validators[normalized_url] = normalized_values
     discovered=[]
     per_seed=max(100,min(5000,TARGET//max(1,len(seeds))*3))
     for seed in seeds:
@@ -335,13 +413,37 @@ def main():
     OUT.parent.mkdir(parents=True,exist_ok=True); CYCLE_OUT.parent.mkdir(parents=True,exist_ok=True)
     fetched_count=0
     new_count=0
+    not_modified_count=0
     with OUT.open("a",encoding="utf-8") as corpus,CYCLE_OUT.open("w",encoding="utf-8") as cycle:
         while queue and fetched_count<TARGET and not BUDGET_EXHAUSTED:
             url=queue.popleft()
             if not allowed(url): continue
-            body,final,status=request_once(url)
+            previous_validators = http_validators.get(url, {})
+            response_metadata = {}
+            body,final,status=request_once(
+                url,
+                headers=conditional_headers(previous_validators),
+                response_metadata=response_metadata,
+            )
             if status=="budget-exhausted": break
+            if status == 304:
+                http_validators[url] = merge_http_validators(
+                    previous_validators, response_metadata, preserve_missing=True
+                )
+                seen_urls.add(url)
+                last_crawled_at[url]=time.time()
+                fetched_count+=1
+                not_modified_count+=1
+                continue
             if not body or status!=200 or not final: continue
+
+            updated_validators = merge_http_validators({}, response_metadata)
+            if updated_validators:
+                http_validators[url] = updated_validators
+                while len(http_validators) > MAX_VALIDATOR_ENTRIES:
+                    del http_validators[next(iter(http_validators))]
+            else:
+                http_validators.pop(url, None)
 
             seen_urls.add(url)
             last_crawled_at[url]=time.time()
@@ -359,6 +461,7 @@ def main():
     summary={
         "fetched_pages":fetched_count,
         "new_pages":new_count,
+        "not_modified_pages":not_modified_count,
         "target_pages":TARGET,
         "target_met":fetched_count>=TARGET,
         "unique_urls_seen":len(seen_urls),
@@ -375,9 +478,11 @@ def main():
         "last_run":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),
         "fetched_pages":fetched_count,
         "new_pages":new_count,
+        "not_modified_pages":not_modified_count,
         "target_pages":TARGET,
         "target_met":fetched_count>=TARGET,
         "remaining_queue":remaining,
+        "http_validators":http_validators,
         "total_bytes":TOTAL_BYTES,
         "hosts_touched":sorted(REQUESTED_HOSTS),
         "budget_exhausted":BUDGET_EXHAUSTED,
