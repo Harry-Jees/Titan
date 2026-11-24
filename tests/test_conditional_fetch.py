@@ -90,6 +90,57 @@ class ConditionalFetchTests(unittest.TestCase):
         self.assertEqual(metadata["Last-Modified"], "Thu, 22 Oct 2015 07:28:00 GMT")
         self.assertTrue(response.closed)
 
+    def test_request_once_retries_retryable_status_with_bounded_retry_after(self):
+        responses = [
+            FakeResponse(503, {"Retry-After": "2"}),
+            FakeResponse(200, {"content-type": "text/html", "content-length": "5"}, b"hello"),
+        ]
+        with (
+            patch.object(crawler, "safe_get", side_effect=responses) as safe_get,
+            patch.object(crawler.time, "monotonic", return_value=100.0),
+            patch.object(crawler.time, "sleep") as sleep,
+            patch.object(crawler, "STARTED_AT", 0.0),
+            patch.object(crawler, "MAX_RUN_SECONDS", 300),
+            patch.object(crawler, "TOTAL_BYTES", 0),
+            patch.object(crawler, "MAX_TOTAL_BYTES", 1000),
+            patch.object(crawler, "MAX_BYTES", 100),
+            patch.object(crawler, "PER_HOST_DELAY", 0),
+            patch.object(crawler, "LAST_HIT", {}),
+            patch.object(crawler, "REQUESTED_HOSTS", set()),
+            patch.object(crawler, "MAX_HOSTS", 5),
+            patch.object(crawler, "BUDGET_EXHAUSTED", False),
+        ):
+            result = crawler.request_once("https://example.org/page")
+
+        self.assertEqual(result, (b"hello", "https://example.org/page", 200))
+        self.assertEqual(safe_get.call_count, 2)
+        sleep.assert_called_once_with(2)
+        self.assertTrue(responses[0].closed)
+        self.assertTrue(responses[1].closed)
+
+    def test_retry_backoff_stops_at_the_run_deadline(self):
+        response = FakeResponse(503, {"Retry-After": "30"})
+        with (
+            patch.object(crawler, "safe_get", return_value=response) as safe_get,
+            patch.object(crawler.time, "monotonic", return_value=299.0),
+            patch.object(crawler.time, "sleep") as sleep,
+            patch.object(crawler, "STARTED_AT", 0.0),
+            patch.object(crawler, "MAX_RUN_SECONDS", 300),
+            patch.object(crawler, "TOTAL_BYTES", 0),
+            patch.object(crawler, "MAX_TOTAL_BYTES", 1000),
+            patch.object(crawler, "PER_HOST_DELAY", 0),
+            patch.object(crawler, "LAST_HIT", {}),
+            patch.object(crawler, "REQUESTED_HOSTS", set()),
+            patch.object(crawler, "MAX_HOSTS", 5),
+            patch.object(crawler, "BUDGET_EXHAUSTED", False) as exhausted,
+        ):
+            result = crawler.request_once("https://example.org/page")
+
+        self.assertEqual(result, (None, None, "budget-exhausted"))
+        safe_get.assert_called_once()
+        sleep.assert_not_called()
+        self.assertTrue(exhausted)
+
     def test_main_persists_304_refresh_without_reingesting_page(self):
         url = "https://example.org/page"
         with tempfile.TemporaryDirectory() as directory:
