@@ -60,7 +60,7 @@ class ConditionalFetchTests(unittest.TestCase):
         )
         self.assertEqual(
             crawler.conditional_headers({
-                "etag": "bad\\r\\nInjected: yes",
+                "etag": "bad\r\nInjected: yes",
                 "last_modified": "x" * 129,
             }),
             {},
@@ -98,7 +98,7 @@ class ConditionalFetchTests(unittest.TestCase):
             state_path = root / "state.json"
             corpus = root / "corpus.jsonl"
             cycle = root / "cycle.jsonl"
-            seeds.write_text("https://example.org\\n", encoding="utf-8")
+            seeds.write_text("https://example.org\n", encoding="utf-8")
             state_path.write_text(json.dumps({
                 "seen_urls": [url],
                 "seen_hashes": ["existing-hash"],
