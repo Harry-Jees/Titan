@@ -13,6 +13,9 @@ fetching remains disabled.
 - **On demand:** run Actions → Titan Secure Research Crawler → Run workflow.
 - **Default budget:** 600 new pages and up to 1,000 knowledge chunks per run,
   plus bounded registered OSINT feeds.
+- **Retries:** transient timeouts/connections and HTTP 408/425/429/5xx are retried
+  at most twice; numeric Retry-After and exponential delays are capped at 30 seconds
+  and count against the run deadline.
 - **Persistence:** GitHub Actions cache retains the crawler's URL/hash checkpoint,
   bounded HTTP validators and public crawl corpus between runs. Stale pages send
   If-None-Match / If-Modified-Since when a source supplies ETag or Last-Modified;
