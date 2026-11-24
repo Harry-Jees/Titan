@@ -60,6 +60,9 @@ The adapter disables ambient proxies and refuses TLS verification opt-out.
 - Apply the configured request timeout and stream each response up to the
   per-response byte cap. Content-Length is an early rejection hint, not the
   only size check.
+- Retry transient connection/timeouts and HTTP 408/425/429/5xx responses at
+  most twice, using bounded exponential backoff and numeric Retry-After values
+  capped at 30 seconds. Backoff and host pacing count against the run deadline.
 - Sitemap parsing has additional hard limits: 8 MB expanded bytes, a 20:1
   gzip expansion ratio, 100,000 XML elements, nesting depth 32, 5,000
   discovered locations per sitemap and at most 500 sitemap documents per seed.
