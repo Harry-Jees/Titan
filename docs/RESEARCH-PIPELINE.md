@@ -13,8 +13,10 @@ fetching remains disabled.
 - **On demand:** run Actions → Titan Secure Research Crawler → Run workflow.
 - **Default budget:** 600 new pages and up to 1,000 knowledge chunks per run,
   plus bounded registered OSINT feeds.
-- **Persistence:** GitHub Actions cache retains the crawler's URL/hash checkpoint
-  and public crawl corpus between runs.
+- **Persistence:** GitHub Actions cache retains the crawler's URL/hash checkpoint,
+  bounded HTTP validators and public crawl corpus between runs. Stale pages send
+  If-None-Match / If-Modified-Since when a source supplies ETag or Last-Modified;
+  HTTP 304 refreshes the checkpoint without creating a duplicate knowledge chunk.
 - **Indexing:** new text is split into bounded chunks and sent in batches of at
   most 25 to the authenticated Titan `POST /knowledge` endpoint. Titan's
   existing BGE-M3 + lexical RAG path makes indexed material retrievable during
