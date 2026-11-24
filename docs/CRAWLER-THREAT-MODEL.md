@@ -73,9 +73,13 @@ The adapter disables ambient proxies and refuses TLS verification opt-out.
   crosses the cap; the stream is then closed immediately. The maximum read
   chunk is 64 KiB, so accounting cannot silently omit bytes already received.
 - The checkpoint resumes pending URLs and refreshes previously fetched pages
-  after a configurable age. fetched_pages measures successful page fetches;
-  new_pages measures only content hashes not previously indexed. These are
-  intentionally separate so an unchanged page still counts as researched.
+  after a configurable age. When a source supplies ETag or Last-Modified,
+  subsequent refreshes use conditional GET; HTTP 304 updates the successful
+  fetch timestamp without re-extracting or re-ingesting the unchanged page.
+  Validator state is bounded to the configured queue ceiling. fetched_pages
+  measures successful page fetches (including 304); new_pages measures only
+  content hashes not previously indexed. These are intentionally separate so
+  an unchanged page still counts as researched.
 - Store canonical URL, original URL, fetch time, content hash and source
   provenance with every accepted document. Robots decisions are enforced
   before page fetches but are not yet persisted as a per-document field.
