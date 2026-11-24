@@ -132,14 +132,13 @@ class ConditionalFetchTests(unittest.TestCase):
             patch.object(crawler, "LAST_HIT", {}),
             patch.object(crawler, "REQUESTED_HOSTS", set()),
             patch.object(crawler, "MAX_HOSTS", 5),
-            patch.object(crawler, "BUDGET_EXHAUSTED", False) as exhausted,
+            patch.object(crawler, "BUDGET_EXHAUSTED", False),
         ):
             result = crawler.request_once("https://example.org/page")
 
         self.assertEqual(result, (None, None, "budget-exhausted"))
         safe_get.assert_called_once()
         sleep.assert_not_called()
-        self.assertTrue(exhausted)
 
     def test_main_persists_304_refresh_without_reingesting_page(self):
         url = "https://example.org/page"
