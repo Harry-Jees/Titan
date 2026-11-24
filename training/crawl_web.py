@@ -39,6 +39,9 @@ MAX_HOSTS=CONFIG.max_hosts_per_run
 RECRAWL_INTERVAL=CONFIG.recrawl_interval_seconds
 MAX_QUEUE_SIZE=CONFIG.max_queue_size
 MAX_VALIDATOR_ENTRIES=MAX_QUEUE_SIZE
+MAX_FETCH_ATTEMPTS=3
+RETRYABLE_STATUS_CODES={408,425,429,500,502,503,504}
+MAX_RETRY_DELAY_SECONDS=30
 TOTAL_BYTES=0
 STARTED_AT=time.monotonic()
 REQUESTED_HOSTS:set[str]=set()
@@ -237,6 +240,24 @@ def merge_http_validators(
     return result
 
 
+def _retry_delay(response, attempt: int) -> int:
+    raw = response.headers.get("Retry-After", "")
+    try:
+        requested = int(raw) if str(raw).strip().isdigit() else 2 ** attempt
+    except (TypeError, ValueError):
+        requested = 2 ** attempt
+    return min(MAX_RETRY_DELAY_SECONDS, max(1, requested))
+
+
+def _wait_for_retry(delay: int) -> bool:
+    global BUDGET_EXHAUSTED
+    if time.monotonic() - STARTED_AT + delay >= MAX_RUN_SECONDS:
+        BUDGET_EXHAUSTED = True
+        return False
+    time.sleep(delay)
+    return True
+
+
 def request_once(
     url: str,
     *,
@@ -245,13 +266,6 @@ def request_once(
 ):
     global TOTAL_BYTES, BUDGET_EXHAUSTED
 
-    if BUDGET_EXHAUSTED or time.monotonic() - STARTED_AT >= MAX_RUN_SECONDS:
-        BUDGET_EXHAUSTED = True
-        return None, None, "budget-exhausted"
-    if TOTAL_BYTES >= MAX_TOTAL_BYTES:
-        BUDGET_EXHAUSTED = True
-        return None, None, "budget-exhausted"
-
     host=(urlparse(url).hostname or "").lower()
     if host and host not in REQUESTED_HOSTS:
         if len(REQUESTED_HOSTS) >= MAX_HOSTS:
@@ -259,67 +273,109 @@ def request_once(
             return None, None, "budget-exhausted"
         REQUESTED_HOSTS.add(host)
 
-    wait=PER_HOST_DELAY-(time.monotonic()-LAST_HIT.get(host,0))
-    if wait>0:
-        if time.monotonic() - STARTED_AT + wait >= MAX_RUN_SECONDS:
+    request_options = {
+        "timeout": TIMEOUT,
+        "stream": True,
+        "max_redirects": 5,
+        "same_host_redirects": True,
+    }
+    if headers:
+        request_options["headers"] = headers
+
+    for attempt in range(MAX_FETCH_ATTEMPTS):
+        if BUDGET_EXHAUSTED or time.monotonic() - STARTED_AT >= MAX_RUN_SECONDS:
             BUDGET_EXHAUSTED = True
             return None, None, "budget-exhausted"
-        time.sleep(wait)
-    LAST_HIT[host]=time.monotonic()
-    response=None
-    try:
-        request_options = {
-            "timeout": TIMEOUT,
-            "stream": True,
-            "max_redirects": 5,
-            "same_host_redirects": True,
-        }
-        if headers:
-            request_options["headers"] = headers
-        response = safe_get(SESSION, url, **request_options)
-        if response_metadata is not None:
-            for header in ("ETag", "Last-Modified"):
-                value = response.headers.get(header)
-                if value is not None:
-                    response_metadata[header] = value
-        if response.status_code == 304:
-            final = response.url
+        if TOTAL_BYTES >= MAX_TOTAL_BYTES:
+            BUDGET_EXHAUSTED = True
+            return None, None, "budget-exhausted"
+
+        wait=PER_HOST_DELAY-(time.monotonic()-LAST_HIT.get(host,0))
+        if wait>0:
+            if time.monotonic() - STARTED_AT + wait >= MAX_RUN_SECONDS:
+                BUDGET_EXHAUSTED = True
+                return None,None,"budget-exhausted"
+            time.sleep(wait)
+        LAST_HIT[host]=time.monotonic()
+        response=None
+        try:
+            response = safe_get(SESSION, url, **request_options)
+            if response.status_code == 304:
+                if response_metadata is not None:
+                    for header in ("ETag", "Last-Modified"):
+                        value = response.headers.get(header)
+                        if value is not None:
+                            response_metadata[header] = value
+                final = response.url
+                response.close()
+                return None, final, 304
+            if response.status_code in RETRYABLE_STATUS_CODES:
+                status = response.status_code
+                delay = _retry_delay(response, attempt)
+                response.close()
+                if attempt + 1 < MAX_FETCH_ATTEMPTS:
+                    if _wait_for_retry(delay):
+                        continue
+                    return None, None, "budget-exhausted"
+                return None, None, status
+            if response.status_code!=200:
+                code=response.status_code
+                response.close()
+                return None,None,code
+
+            if response_metadata is not None:
+                for header in ("ETag", "Last-Modified"):
+                    value = response.headers.get(header)
+                    if value is not None:
+                        response_metadata[header] = value
+            ctype=response.headers.get("content-type","").lower()
+            if not any(x in ctype for x in ("text/html","application/xhtml+xml","application/xml","text/plain")):
+                response.close()
+                return None,None,"non-text"
+            length=response.headers.get("content-length")
+            if length:
+                try:
+                    if int(length)>MAX_BYTES:
+                        response.close()
+                        return None,None,"too-large"
+                except ValueError:
+                    response.close()
+                    return None,None,"invalid-content-length"
+            chunks=[]
+            total=0
+            read_size=min(65536,max(1,MAX_TOTAL_BYTES-TOTAL_BYTES))
+            for chunk in response.iter_content(read_size):
+                if time.monotonic() - STARTED_AT >= MAX_RUN_SECONDS:
+                    response.close()
+                    BUDGET_EXHAUSTED=True
+                    return None,None,"budget-exhausted"
+                total+=len(chunk)
+                if total>MAX_BYTES:
+                    response.close()
+                    return None,None,"too-large"
+                TOTAL_BYTES+=len(chunk)
+                if TOTAL_BYTES>MAX_TOTAL_BYTES:
+                    response.close()
+                    BUDGET_EXHAUSTED=True
+                    return None,None,"budget-exhausted"
+                chunks.append(chunk)
+            final=response.url
             response.close()
-            return None, final, 304
-        if response.status_code!=200:
-            code=response.status_code; response.close(); return None,None,code
-        ctype=response.headers.get("content-type","").lower()
-        if not any(x in ctype for x in ("text/html","application/xhtml+xml","application/xml","text/plain")):
-            response.close(); return None,None,"non-text"
-        length=response.headers.get("content-length")
-        if length:
-            try:
-                if int(length)>MAX_BYTES:
-                    response.close(); return None,None,"too-large"
-            except ValueError:
-                response.close(); return None,None,"invalid-content-length"
-        chunks=[]; total=0
-        read_size=min(65536,max(1,MAX_TOTAL_BYTES-TOTAL_BYTES))
-        for chunk in response.iter_content(read_size):
-            if time.monotonic() - STARTED_AT >= MAX_RUN_SECONDS:
+            return b"".join(chunks),final,200
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            if response is not None:
                 response.close()
-                BUDGET_EXHAUSTED=True
+            if attempt + 1 < MAX_FETCH_ATTEMPTS:
+                if _wait_for_retry(min(MAX_RETRY_DELAY_SECONDS, 2 ** attempt)):
+                    continue
                 return None,None,"budget-exhausted"
-            total+=len(chunk)
-            if total>MAX_BYTES:
-                response.close(); return None,None,"too-large"
-            TOTAL_BYTES+=len(chunk)
-            if TOTAL_BYTES>MAX_TOTAL_BYTES:
+            return None,None,type(exc).__name__
+        except (requests.RequestException,UnsafeCrawlerURL,ValueError,OSError) as exc:
+            if response is not None:
                 response.close()
-                BUDGET_EXHAUSTED=True
-                return None,None,"budget-exhausted"
-            chunks.append(chunk)
-        final=response.url
-        response.close()
-        return b"".join(chunks),final,200
-    except (requests.RequestException,UnsafeCrawlerURL,ValueError,OSError) as exc:
-        if response is not None: response.close()
-        return None,None,type(exc).__name__
+            return None,None,type(exc).__name__
+
+    return None,None,"retry-exhausted"
 
 def allowed(url:str)->bool:
     if BUDGET_EXHAUSTED: return False
