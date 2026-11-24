@@ -104,6 +104,7 @@ jobs:
               target = int(state.get("target_pages", 0))
               print(f"- Pages fetched: {fetched}/{target}")
               print(f"- New/changed pages: {int(state.get('new_pages', 0))}")
+              print(f"- Not modified (HTTP 304): {int(state.get('not_modified_pages', 0))}")
               print(f"- Remaining queue: {len(state.get('remaining_queue', []))}")
               print(f"- Response bytes: {int(state.get('total_bytes', 0))}")
               print(f"- Hostnames touched: {len(state.get('hosts_touched', []))}")
