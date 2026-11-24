@@ -266,6 +266,13 @@ def request_once(
 ):
     global TOTAL_BYTES, BUDGET_EXHAUSTED
 
+    if BUDGET_EXHAUSTED or time.monotonic() - STARTED_AT >= MAX_RUN_SECONDS:
+        BUDGET_EXHAUSTED = True
+        return None, None, "budget-exhausted"
+    if TOTAL_BYTES >= MAX_TOTAL_BYTES:
+        BUDGET_EXHAUSTED = True
+        return None, None, "budget-exhausted"
+
     host=(urlparse(url).hostname or "").lower()
     if host and host not in REQUESTED_HOSTS:
         if len(REQUESTED_HOSTS) >= MAX_HOSTS:
@@ -362,6 +369,10 @@ def request_once(
             final=response.url
             response.close()
             return b"".join(chunks),final,200
+        except (requests.exceptions.SSLError, requests.exceptions.ProxyError) as exc:
+            if response is not None:
+                response.close()
+            return None,None,type(exc).__name__
         except (requests.Timeout, requests.ConnectionError) as exc:
             if response is not None:
                 response.close()
