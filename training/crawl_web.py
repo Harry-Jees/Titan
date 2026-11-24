@@ -427,9 +427,15 @@ def main():
             )
             if status=="budget-exhausted": break
             if status == 304:
-                http_validators[url] = merge_http_validators(
+                unchanged_validators = merge_http_validators(
                     previous_validators, response_metadata, preserve_missing=True
                 )
+                if unchanged_validators:
+                    http_validators[url] = unchanged_validators
+                else:
+                    http_validators.pop(url, None)
+                while len(http_validators) > MAX_VALIDATOR_ENTRIES:
+                    del http_validators[next(iter(http_validators))]
                 seen_urls.add(url)
                 last_crawled_at[url]=time.time()
                 fetched_count+=1
