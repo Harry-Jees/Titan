@@ -42,6 +42,9 @@ A candidate URL is accepted only when all checks pass:
    TLS SNI/certificate validation and the HTTP Host header continue to use
    the original hostname. A new request repeats resolution; a changed DNS
    answer selects a new pinned pool.
+7. Entity validators are specific to the requested resource. If a same-host
+   redirect changes the request target, conditional headers are removed before
+   the next hop rather than being reused for a different path.
 
 The policy rejects private, loopback, link-local, multicast, reserved and
 otherwise non-global destinations. Redirects are followed manually, with
