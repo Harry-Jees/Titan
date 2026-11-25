@@ -59,7 +59,7 @@ describe("knowledge ingestion provenance", () => {
     expect(inserted).toBe(false);
     expect(statements).toHaveLength(2);
     expect(statements[1].sql).toContain("UPDATE knowledge_units");
-    expect(statements[1].sql).toContain("updated_at=CURRENT_TIMESTAMP");
+    expect(statements[1].sql).toContain("updated_at=strftime");
     expect(statements[1].params).toContain(baseInput.sourceHash);
     expect(statements[1].params).toContain(baseInput.sourceId);
   });
