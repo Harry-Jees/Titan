@@ -373,7 +373,7 @@ def request_once(
             if response is not None:
                 response.close()
             return None,None,type(exc).__name__
-        except (requests.Timeout, requests.ConnectionError, requests.ChunkedEncodingError) as exc:
+        except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as exc:
             if response is not None:
                 response.close()
             if attempt + 1 < MAX_FETCH_ATTEMPTS:
