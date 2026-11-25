@@ -56,7 +56,7 @@ export async function indexKnowledgeChunk(env:Env,input:{
  sourceHash?:string;sourceId?:string;fetchedAt?:string;chunkIndex?:number;chunkCount?:number;qualityScore?:number
 },bucket="chat",bucketLimit=2000):Promise<boolean>{
  const content=input.content.trim().slice(0,5000),kind=input.kind||"source";
- if(!content||!/^https?:\/\//.test(input.sourceUrl))return false;
+ if(!content||input.sourceUrl.length>2048||!/^https?:\/\//.test(input.sourceUrl))return false;
  const chunkIndex=Number.isSafeInteger(input.chunkIndex)&&Number(input.chunkIndex)>=0?Number(input.chunkIndex):0;
  const chunkCount=Number.isSafeInteger(input.chunkCount)&&Number(input.chunkCount)>=1&&Number(input.chunkCount)<=1000?Number(input.chunkCount):1;
  if(chunkIndex>=chunkCount)return false;
