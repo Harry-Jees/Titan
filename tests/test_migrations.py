@@ -202,7 +202,7 @@ class MigrationTests(unittest.TestCase):
         db = sqlite3.connect(":memory:")
         apply_repository_migrations(db)
         columns = {row[1] for row in db.execute("PRAGMA table_info(knowledge_units)")}
-        self.assertTrue({"summary", "topics_json", "kind", "embedding_json", "source_hash", "quality_score"}.issubset(columns))
+        self.assertTrue({"summary", "topics_json", "kind", "embedding_json", "source_hash", "quality_score", "fetched_at", "updated_at", "source_id", "chunk_index", "chunk_count"}.issubset(columns))
         for table in ("knowledge_facts", "knowledge_evidence", "research_pages", "research_runs",
                       "research_frontier", "research_robots", "ai_daily_usage", "titan_semantic_migrations"):
             self.assertIsNotNone(db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone())
