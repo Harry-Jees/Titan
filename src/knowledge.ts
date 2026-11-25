@@ -162,7 +162,8 @@ export async function retrieveKnowledge(env:Env,query:string,bucket="chat",bucke
  }catch{/* lexical retrieval remains available when embeddings are over budget */}
  const ranked=[...candidates.values()].sort((a,b)=>b.score-a.score).slice(0,KNOWLEDGE_RETRIEVAL_LIMITS.finalChunks),selected:string[]=[],sources:KnowledgeSource[]=[];let used=0;
  for(const item of ranked){
-  const provenance=[item.source_id?"Source identity: "+item.source_id:"",item.fetched_at?"Fetched: "+item.fetched_at:"",item.chunk_count&&item.chunk_count>1?"Chunk: "+(Number(item.chunk_index||0)+1)+"/"+item.chunk_count:""].filter(Boolean).join("\n");\n  const doc="[Knowledge: "+item.kind+"] "+(item.title||"Untitled")+"\nSource: "+item.source_url+"\n"+(provenance?provenance+"\n":"")+(item.summary?"Context: "+item.summary+"\n":"")+item.content.slice(0,KNOWLEDGE_RETRIEVAL_LIMITS.chunkCharacters);
+  const provenance=[item.source_id?"Source identity: "+item.source_id:"",item.fetched_at?"Fetched: "+item.fetched_at:"",item.chunk_count&&item.chunk_count>1?"Chunk: "+(Number(item.chunk_index||0)+1)+"/"+item.chunk_count:""].filter(Boolean).join("\n");
+  const doc="[Knowledge: "+item.kind+"] "+(item.title||"Untitled")+"\nSource: "+item.source_url+"\n"+(provenance?provenance+"\n":"")+(item.summary?"Context: "+item.summary+"\n":"")+item.content.slice(0,KNOWLEDGE_RETRIEVAL_LIMITS.chunkCharacters);
   const nextUsed=appendBoundedDocument(selected,doc,used);if(nextUsed===used)continue;used=nextUsed;
   if(!sources.some(s=>s.url===item.source_url))sources.push({title:item.title||"Source",url:item.source_url,kind:item.kind,score:item.score,sourceId:item.source_id||undefined,fetchedAt:item.fetched_at||undefined,indexedAt:item.updated_at||item.created_at||undefined,sourceHash:item.source_hash||undefined,contentHash:item.content_hash||undefined,chunkIndex:item.chunk_index,chunkCount:item.chunk_count});
  }
