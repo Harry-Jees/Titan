@@ -61,10 +61,10 @@ def _normalized_fetched_at(value: object) -> str:
         return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def read_chunks(path: Path) -> list[dict[str, str]]:
+def read_chunks(path: Path) -> list[dict[str, str | int]]:
     """Select a balanced mix and retain bounded, verifiable source provenance."""
-    osint_chunks: list[dict[str, str]] = []
-    general_chunks: list[dict[str, str]] = []
+    osint_chunks: list[dict[str, str | int]] = []
+    general_chunks: list[dict[str, str | int]] = []
     seen: set[str] = set()
     if not path.exists():
         return []
@@ -108,8 +108,8 @@ def read_chunks(path: Path) -> list[dict[str, str]]:
                     "fetched_at": fetched_at,
                     "source_id": source_id,
                     "kind": kind,
-                    "chunk_index": str(part_number - 1),
-                    "chunk_count": str(len(parts)),
+                    "chunk_index": part_number - 1,
+                    "chunk_count": len(parts),
                 })
 
     # Reserve half the per-run ingestion capacity for OSINT records. If one
@@ -123,10 +123,10 @@ def read_chunks(path: Path) -> list[dict[str, str]]:
     general_quota += min(remaining, len(general_chunks) - general_quota)
     return osint_chunks[:osint_quota] + general_chunks[:general_quota]
 
-def build_batches(chunks: list[dict[str, str]]) -> list[list[dict[str, str]]]:
+def build_batches(chunks: list[dict[str, str | int]]) -> list[list[dict[str, str | int]]]:
     """Pack requests below the Worker JSON body limit with a safety margin."""
-    batches: list[list[dict[str, str]]] = []
-    current: list[dict[str, str]] = []
+    batches: list[list[dict[str, str | int]]] = []
+    current: list[dict[str, str | int]] = []
     for chunk in chunks:
         candidate = current + [chunk]
         size = len(json.dumps({"chunks": candidate}, ensure_ascii=False).encode("utf-8"))
@@ -143,7 +143,7 @@ def build_batches(chunks: list[dict[str, str]]) -> list[list[dict[str, str]]]:
     return batches
 
 
-def post_batch(session: requests.Session, url: str, chunks: list[dict[str, str]]) -> dict:
+def post_batch(session: requests.Session, url: str, chunks: list[dict[str, str | int]]) -> dict:
     payload = {"chunks": chunks}
     for attempt in range(MAX_RETRIES):
         try:
