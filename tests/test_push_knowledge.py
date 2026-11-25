@@ -48,7 +48,7 @@ class KnowledgePushTests(unittest.TestCase):
                 "content_sha256": "b" * 64,
                 "fetched_at": "2026-11-25T17:01:00Z",
             }
-            path.write_text("\\n".join(json.dumps(item) for item in (page, osint)), encoding="utf-8")
+            path.write_text("\n".join(json.dumps(item) for item in (page, osint)), encoding="utf-8")
             chunks = read_chunks(path)
 
         web_chunks = [chunk for chunk in chunks if chunk["kind"] == "web-crawl"]
@@ -59,7 +59,7 @@ class KnowledgePushTests(unittest.TestCase):
         self.assertEqual([int(chunk["chunk_index"]) for chunk in web_chunks], list(range(len(web_chunks))))
         self.assertTrue(all(int(chunk["chunk_count"]) == len(web_chunks) for chunk in web_chunks))
         expected_hash = hashlib.sha256(
-            (page["url"] + "\\nweb-crawl\\n" + web_chunks[0]["content"]).encode("utf-8")
+            (page["url"] + "\nweb-crawl\n" + web_chunks[0]["content"]).encode("utf-8")
         ).hexdigest()
         self.assertEqual(web_chunks[0]["content_hash"], expected_hash)
 
