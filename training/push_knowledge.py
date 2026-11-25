@@ -95,7 +95,7 @@ def read_chunks(path: Path) -> list[dict[str, str]]:
             parts = list(split_text(body))
             target = osint_chunks if source_id else general_chunks
             for part_number, content in enumerate(parts, 1):
-                fingerprint = hashlib.sha256((source + "\\n" + kind + "\\n" + content).encode("utf-8")).hexdigest()
+                fingerprint = hashlib.sha256((source + "\n" + kind + "\n" + content).encode("utf-8")).hexdigest()
                 if fingerprint in seen:
                     continue
                 seen.add(fingerprint)
