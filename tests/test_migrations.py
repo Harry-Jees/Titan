@@ -160,6 +160,30 @@ class MigrationTests(unittest.TestCase):
         db.close()
 
 
+    def test_knowledge_provenance_migration_backfills_existing_rows(self):
+        db = sqlite3.connect(":memory:")
+        migrations = sorted((ROOT / "migrations").glob("*.sql"))
+        provenance = next(path for path in migrations if path.name == "0010_knowledge_provenance.sql")
+        for migration in migrations:
+            if migration == provenance:
+                break
+            db.executescript(migration.read_text(encoding="utf-8"))
+
+        db.execute(
+            "INSERT INTO knowledge_units(id,source_url,title,content,content_hash,created_at) "
+            "VALUES(?,?,?,?,?,?)",
+            ("legacy-unit", "https://example.org/legacy", "Legacy", "Preserved knowledge", "legacy-hash", "2026-11-25 12:00:00"),
+        )
+        db.executescript(provenance.read_text(encoding="utf-8"))
+        row = db.execute(
+            "SELECT fetched_at,updated_at,source_id,chunk_index,chunk_count "
+            "FROM knowledge_units WHERE id='legacy-unit'"
+        ).fetchone()
+        self.assertEqual(row[0], "2026-11-25T12:00:00.000Z")
+        self.assertEqual(row[1], "2026-11-25T12:00:00.000Z")
+        self.assertEqual(row[2:], ("", 0, 1))
+        db.close()
+
     def test_experience_events_are_scoped_versioned_and_append_only(self):
         db = sqlite3.connect(":memory:")
         apply_repository_migrations(db)
