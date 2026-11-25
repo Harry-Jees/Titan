@@ -5,7 +5,7 @@ function createEnv(changes: number[] = [1]) {
   const statements: Array<{ sql: string; params: unknown[] }> = [];
   const DB = {
     prepare(sql: string) {
-      const query = {
+      const query: any = {
         params: [] as unknown[],
         bind(...params: unknown[]) {
           query.params = params;
