@@ -2,6 +2,8 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+
+import requests
 from unittest.mock import patch
 
 from training import crawl_web as crawler
@@ -189,3 +191,42 @@ class ConditionalFetchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_request_once_retries_truncated_chunked_response(self):
+        class TruncatedResponse(FakeResponse):
+            def iter_content(self, chunk_size):
+                yield b"partial"
+                raise requests.exceptions.ChunkedEncodingError("connection closed mid-chunk")
+
+        first = TruncatedResponse(
+            200,
+            {"content-type": "text/html", "content-length": "20"},
+        )
+        second = FakeResponse(
+            200,
+            {"content-type": "text/html", "content-length": "8"},
+            b"complete",
+        )
+        with (
+            patch.object(crawler, "safe_get", side_effect=[first, second]) as safe_get,
+            patch.object(crawler.time, "monotonic", return_value=100.0),
+            patch.object(crawler.time, "sleep") as sleep,
+            patch.object(crawler, "STARTED_AT", 0.0),
+            patch.object(crawler, "MAX_RUN_SECONDS", 300),
+            patch.object(crawler, "TOTAL_BYTES", 0),
+            patch.object(crawler, "MAX_TOTAL_BYTES", 1000),
+            patch.object(crawler, "MAX_BYTES", 100),
+            patch.object(crawler, "PER_HOST_DELAY", 0),
+            patch.object(crawler, "LAST_HIT", {}),
+            patch.object(crawler, "REQUESTED_HOSTS", set()),
+            patch.object(crawler, "MAX_HOSTS", 5),
+            patch.object(crawler, "BUDGET_EXHAUSTED", False),
+        ):
+            result = crawler.request_once("https://example.org/page")
+
+        self.assertEqual(result, (b"complete", "https://example.org/page", 200))
+        self.assertEqual(safe_get.call_count, 2)
+        sleep.assert_called_once_with(1)
+        self.assertTrue(first.closed)
+        self.assertTrue(second.closed)
