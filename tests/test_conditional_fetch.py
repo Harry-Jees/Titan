@@ -189,10 +189,6 @@ class ConditionalFetchTests(unittest.TestCase):
             self.assertEqual(cycle.read_text(encoding="utf-8"), "")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
     def test_request_once_retries_truncated_chunked_response(self):
         class TruncatedResponse(FakeResponse):
             def iter_content(self, chunk_size):
@@ -230,3 +226,8 @@ if __name__ == "__main__":
         sleep.assert_called_once_with(1)
         self.assertTrue(first.closed)
         self.assertTrue(second.closed)
+
+
+
+if __name__ == "__main__":
+    unittest.main()
