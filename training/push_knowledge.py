@@ -7,6 +7,8 @@ import json
 import os
 import sys
 import time
+import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 from urllib.parse import urlparse
@@ -48,8 +50,19 @@ def split_text(value: str, limit: int = CHUNK_CHARS) -> Iterator[str]:
         yield current
 
 
+def _normalized_fetched_at(value: object) -> str:
+    """Return a UTC ISO-8601 fetch time; fall back to ingestion time if absent/invalid."""
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    except (TypeError, ValueError, OverflowError):
+        return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
 def read_chunks(path: Path) -> list[dict[str, str]]:
-    """Select a balanced mix so broad page crawling cannot starve OSINT feeds."""
+    """Select a balanced mix and retain bounded, verifiable source provenance."""
     osint_chunks: list[dict[str, str]] = []
     general_chunks: list[dict[str, str]] = []
     seen: set[str] = set()
@@ -64,14 +77,25 @@ def read_chunks(path: Path) -> list[dict[str, str]]:
             except json.JSONDecodeError as exc:
                 print(f"Skipping malformed JSONL line {line_number}: {exc}", file=sys.stderr)
                 continue
+            if not isinstance(page, dict):
+                continue
             source = str(page.get("url") or page.get("source_url") or "").strip()
             title = str(page.get("title") or "Untitled source").strip()[:280]
             body = str(page.get("text") or "").strip()
             if not source.startswith("https://") or len(body) < 250:
                 continue
-            target = osint_chunks if page.get("source_id") else general_chunks
-            for part_number, content in enumerate(split_text(body), 1):
-                fingerprint = hashlib.sha256((source + "\n" + content).encode()).hexdigest()
+
+            source_id = str(page.get("source_id") or "").strip()
+            if source_id and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,119}", source_id):
+                continue
+            kind = "osint" if source_id else "web-crawl"
+            supplied_source_hash = str(page.get("content_sha256") or page.get("source_hash") or "").strip().lower()
+            source_hash = supplied_source_hash if re.fullmatch(r"[a-f0-9]{64}", supplied_source_hash) else hashlib.sha256(body.encode("utf-8")).hexdigest()
+            fetched_at = _normalized_fetched_at(page.get("crawled_at") or page.get("fetched_at"))
+            parts = list(split_text(body))
+            target = osint_chunks if source_id else general_chunks
+            for part_number, content in enumerate(parts, 1):
+                fingerprint = hashlib.sha256((source + "\\n" + kind + "\\n" + content).encode("utf-8")).hexdigest()
                 if fingerprint in seen:
                     continue
                 seen.add(fingerprint)
@@ -80,6 +104,12 @@ def read_chunks(path: Path) -> list[dict[str, str]]:
                     "title": f"{title} (part {part_number})"[:300],
                     "content": content[:5000],
                     "content_hash": fingerprint,
+                    "source_hash": source_hash,
+                    "fetched_at": fetched_at,
+                    "source_id": source_id,
+                    "kind": kind,
+                    "chunk_index": str(part_number - 1),
+                    "chunk_count": str(len(parts)),
                 })
 
     # Reserve half the per-run ingestion capacity for OSINT records. If one
@@ -92,7 +122,6 @@ def read_chunks(path: Path) -> list[dict[str, str]]:
     remaining -= extra_osint
     general_quota += min(remaining, len(general_chunks) - general_quota)
     return osint_chunks[:osint_quota] + general_chunks[:general_quota]
-
 
 def build_batches(chunks: list[dict[str, str]]) -> list[list[dict[str, str]]]:
     """Pack requests below the Worker JSON body limit with a safety margin."""
