@@ -66,13 +66,13 @@ export async function indexKnowledgeChunk(env:Env,input:{
  const sourceId=String(input.sourceId||"").slice(0,120);
  const contentHash=await sha256(input.sourceUrl+"\n"+kind+"\n"+content);let embeddingJson:string|null=null;
  try{const [vector]=await embedTexts(env,[content.slice(0,2500)],bucket,bucketLimit);embeddingJson=encodeVector(vector);}catch{/* retain lexical knowledge */}
- const result=await env.DB.prepare("INSERT OR IGNORE INTO knowledge_units(id,source_url,title,content,content_hash,summary,topics_json,kind,embedding_json,embedding_model,source_hash,quality_score,fetched_at,updated_at,source_id,chunk_index,chunk_count) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,?,?,?)")
+ const result=await env.DB.prepare("INSERT OR IGNORE INTO knowledge_units(id,source_url,title,content,content_hash,summary,topics_json,kind,embedding_json,embedding_model,source_hash,quality_score,fetched_at,updated_at,source_id,chunk_index,chunk_count) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),?,?,?)")
  .bind(crypto.randomUUID(),input.sourceUrl.slice(0,2048),input.title.slice(0,300),content,contentHash,(input.summary||"").slice(0,1600),
  JSON.stringify((input.topics||[]).slice(0,10)),kind,embeddingJson,embeddingJson?"@cf/baai/bge-m3":null,sourceHash,
  Math.max(0,Math.min(1,input.qualityScore??0.5)),fetchedAt,sourceId,chunkIndex,chunkCount).run();
  if((result.meta.changes||0)>0)return true;
- await env.DB.prepare("UPDATE knowledge_units SET fetched_at=CASE WHEN fetched_at<? THEN ? ELSE fetched_at END,updated_at=CURRENT_TIMESTAMP,source_hash=CASE WHEN ?<>'' THEN ? ELSE source_hash END,source_id=CASE WHEN ?<>'' THEN ? ELSE source_id END,chunk_index=?,chunk_count=? WHERE content_hash=?")
- .bind(fetchedAt,fetchedAt,sourceHash,sourceHash,sourceId,sourceId,chunkIndex,chunkCount,contentHash).run();
+ await env.DB.prepare("UPDATE knowledge_units SET title=?,fetched_at=CASE WHEN fetched_at<? THEN ? ELSE fetched_at END,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),source_hash=CASE WHEN ?<>'' THEN ? ELSE source_hash END,source_id=CASE WHEN ?<>'' THEN ? ELSE source_id END,chunk_index=?,chunk_count=? WHERE content_hash=?")
+ .bind(input.title.slice(0,300),fetchedAt,fetchedAt,sourceHash,sourceHash,sourceId,sourceId,chunkIndex,chunkCount,contentHash).run();
  return false;
 }
 
