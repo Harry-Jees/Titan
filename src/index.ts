@@ -310,7 +310,7 @@ export default {
           const chunk=rawChunk;
           const source=typeof chunk.source_url==="string"?chunk.source_url:"";
           const content=typeof chunk.content==="string"?chunk.content.trim():"";
-          if(!isPublicSourceUrl(source)||!content||content.length>5000)continue;
+          if(!isPublicSourceUrl(source)||source.length>2048||!content||content.length>5000)continue;
           const kind=chunk.kind===undefined?"import":String(chunk.kind);
           if(!["import","web-crawl","osint"].includes(kind))continue;
           const suppliedContentHash=typeof chunk.content_hash==="string"?chunk.content_hash.trim().toLowerCase():"";
@@ -320,6 +320,8 @@ export default {
           if(sourceHash&&!/^[a-f0-9]{64}$/.test(sourceHash))continue;
           const sourceId=typeof chunk.source_id==="string"?chunk.source_id.trim():"";
           if(sourceId&&!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(sourceId))continue;
+          if(kind==="osint"&&!sourceId)continue;
+          if(kind!=="import"&&(!suppliedContentHash||!sourceHash||chunk.fetched_at===undefined))continue;
           let fetchedAt=new Date().toISOString();
           if(chunk.fetched_at!==undefined){
             if(typeof chunk.fetched_at!=="string")continue;
