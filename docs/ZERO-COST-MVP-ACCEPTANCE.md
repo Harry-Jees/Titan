@@ -6,6 +6,7 @@
 - [x] Optional OSINT feed failures are isolated from the main indexing pipeline.
 - [x] Research crawler work adds resumable frontier, aggregate budgets and sitemap bounds.
 - [x] URL validation includes public-address policy, malformed URL checks, ASCII/C1 control-character rejection and budget-boundary regressions.
+- [x] Crawler and OSINT ingestion preserve source hashes, fetch timestamps, source identity and bounded chunk coordinates; the Worker validates the chunk digest before indexing and refreshes duplicate provenance without counting a new insert.
 - [x] CI covers Python tests, TypeScript typecheck/tests and Wrangler dry-run.
 
 ## Acceptance gates
@@ -14,7 +15,7 @@
 - [ ] Confirm DNS pinning is maintained for every redirect and request; test redirect chains and SSRF cases.
 - [ ] Verify byte/time/page/domain/queue/concurrency/rate budgets are enforced across the whole run, not only per worker.
 - [ ] Ensure crawler records remain untrusted data; retrieval must not elevate embedded instructions.
-- [ ] Validate provenance and citations (canonical URL, fetch time, hash, source identity) end-to-end.
+- [ ] After an approved deployment, apply migration 0010 and verify authenticated ingestion plus returned source provenance against the live D1-backed Worker; this repository-only sprint does not perform that deployment or write to production D1.
 - [ ] Verify scheduled run permissions, pause/stop behavior, and failure reporting without secrets in logs.
 - [ ] Run dry-run with local fixtures; avoid uncontrolled live crawling.
 - [ ] Confirm free-tier constraints and identify any dependency requiring a paid plan; do not enable paid resources.
