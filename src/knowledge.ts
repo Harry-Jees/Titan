@@ -51,14 +51,29 @@ function appendBoundedDocument(selected:string[],document:string,used:number):nu
 }
 
 
-export async function indexKnowledgeChunk(env:Env,input:{sourceUrl:string;title:string;content:string;summary?:string;topics?:string[];kind?:string;sourceHash?:string;qualityScore?:number},bucket="chat",bucketLimit=2000):Promise<boolean>{
- const content=input.content.trim().slice(0,5000);if(!content||!/^https?:\/\//.test(input.sourceUrl))return false;
- const contentHash=await sha256(input.sourceUrl+"\n"+(input.kind||"source")+"\n"+content);let embeddingJson:string|null=null;
+export async function indexKnowledgeChunk(env:Env,input:{
+ sourceUrl:string;title:string;content:string;summary?:string;topics?:string[];kind?:string;
+ sourceHash?:string;sourceId?:string;fetchedAt?:string;chunkIndex?:number;chunkCount?:number;qualityScore?:number
+},bucket="chat",bucketLimit=2000):Promise<boolean>{
+ const content=input.content.trim().slice(0,5000),kind=input.kind||"source";
+ if(!content||!/^https?:\/\//.test(input.sourceUrl))return false;
+ const chunkIndex=Number.isSafeInteger(input.chunkIndex)&&Number(input.chunkIndex)>=0?Number(input.chunkIndex):0;
+ const chunkCount=Number.isSafeInteger(input.chunkCount)&&Number(input.chunkCount)>=1&&Number(input.chunkCount)<=1000?Number(input.chunkCount):1;
+ if(chunkIndex>=chunkCount)return false;
+ const parsedFetchedAt=input.fetchedAt?Date.parse(input.fetchedAt):NaN;
+ const fetchedAt=Number.isFinite(parsedFetchedAt)?new Date(parsedFetchedAt).toISOString():new Date().toISOString();
+ const sourceHash=/^[a-f0-9]{64}$/i.test(input.sourceHash||"")?String(input.sourceHash).toLowerCase():"";
+ const sourceId=String(input.sourceId||"").slice(0,120);
+ const contentHash=await sha256(input.sourceUrl+"\n"+kind+"\n"+content);let embeddingJson:string|null=null;
  try{const [vector]=await embedTexts(env,[content.slice(0,2500)],bucket,bucketLimit);embeddingJson=encodeVector(vector);}catch{/* retain lexical knowledge */}
- const result=await env.DB.prepare("INSERT OR IGNORE INTO knowledge_units(id,source_url,title,content,content_hash,summary,topics_json,kind,embedding_json,embedding_model,source_hash,quality_score) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
+ const result=await env.DB.prepare("INSERT OR IGNORE INTO knowledge_units(id,source_url,title,content,content_hash,summary,topics_json,kind,embedding_json,embedding_model,source_hash,quality_score,fetched_at,updated_at,source_id,chunk_index,chunk_count) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,?,?,?)")
  .bind(crypto.randomUUID(),input.sourceUrl.slice(0,2048),input.title.slice(0,300),content,contentHash,(input.summary||"").slice(0,1600),
- JSON.stringify((input.topics||[]).slice(0,10)),input.kind||"source",embeddingJson,embeddingJson?"@cf/baai/bge-m3":null,input.sourceHash||"",Math.max(0,Math.min(1,input.qualityScore??0.5))).run();
- return (result.meta.changes||0)>0;
+ JSON.stringify((input.topics||[]).slice(0,10)),kind,embeddingJson,embeddingJson?"@cf/baai/bge-m3":null,sourceHash,
+ Math.max(0,Math.min(1,input.qualityScore??0.5)),fetchedAt,sourceId,chunkIndex,chunkCount).run();
+ if((result.meta.changes||0)>0)return true;
+ await env.DB.prepare("UPDATE knowledge_units SET fetched_at=CASE WHEN fetched_at<? THEN ? ELSE fetched_at END,updated_at=CURRENT_TIMESTAMP,source_hash=CASE WHEN ?<>'' THEN ? ELSE source_hash END,source_id=CASE WHEN ?<>'' THEN ? ELSE source_id END,chunk_index=?,chunk_count=? WHERE content_hash=?")
+ .bind(fetchedAt,fetchedAt,sourceHash,sourceHash,sourceId,sourceId,chunkIndex,chunkCount,contentHash).run();
+ return false;
 }
 
 /** GPT-OSS converts a page into reusable concepts and evidence-backed facts, not a page mirror. */
@@ -117,21 +132,21 @@ export async function learnFromPage(env:Env,page:ResearchPage,runId:string):Prom
  return {factsAdded,chunksAdded,summary:analysis.summary};
 }
 
-export type KnowledgeSource={title:string;url:string;kind?:string;score?:number};
+export type KnowledgeSource={title:string;url:string;kind?:string;score?:number;sourceId?:string;fetchedAt?:string;indexedAt?:string;sourceHash?:string;contentHash?:string;chunkIndex?:number;chunkCount?:number};
 /** Hybrid RAG: D1 FTS5 recall plus BGE-M3 semantic ranking over a bounded recent vector window. */
 export async function retrieveKnowledge(env:Env,query:string,bucket="chat",bucketLimit=2000):Promise<{context:string;sources:KnowledgeSource[]}>{
- const candidates=new Map<string,{id:string;source_url:string;title:string;content:string;summary:string;kind:string;score:number}>();
+ const candidates=new Map<string,{id:string;source_url:string;title:string;content:string;summary:string;kind:string;score:number;source_id?:string;fetched_at?:string;updated_at?:string;created_at?:string;source_hash?:string;content_hash?:string;chunk_index?:number;chunk_count?:number}>();
  const terms=knowledgeSearchTerms(query);
  if(terms.length){
   const match=terms.map(t=>'"'+t.replace(/"/g,'""')+'"').join(" OR ");
   try{
-   const rows=await env.DB.prepare("SELECT k.id,k.source_url,k.title,k.content,k.summary,k.kind,bm25(knowledge_units_fts) AS rank FROM knowledge_units_fts JOIN knowledge_units k ON k.rowid=knowledge_units_fts.rowid WHERE knowledge_units_fts MATCH ? ORDER BY rank LIMIT "+KNOWLEDGE_RETRIEVAL_LIMITS.lexicalCandidates).bind(match).all<any>();
+   const rows=await env.DB.prepare("SELECT k.id,k.source_url,k.title,k.content,k.summary,k.kind,k.source_id,k.fetched_at,k.updated_at,k.created_at,k.source_hash,k.content_hash,k.chunk_index,k.chunk_count,bm25(knowledge_units_fts) AS rank FROM knowledge_units_fts JOIN knowledge_units k ON k.rowid=knowledge_units_fts.rowid WHERE knowledge_units_fts MATCH ? ORDER BY rank LIMIT "+KNOWLEDGE_RETRIEVAL_LIMITS.lexicalCandidates).bind(match).all<any>();
    for(const row of rows.results||[])candidates.set(row.id,{...row,score:0.25/(1+Math.abs(Number(row.rank||0)))});
   }catch{
    const where=terms.map(()=>"content LIKE ? OR title LIKE ?").join(" OR "),likes=terms.flatMap(t=>["%"+t+"%","%"+t+"%"]);
    let rows:any;
    try {
-    rows=await env.DB.prepare("SELECT id,source_url,title,content,summary,kind FROM knowledge_units WHERE "+where+" ORDER BY created_at DESC LIMIT "+KNOWLEDGE_RETRIEVAL_LIMITS.lexicalFallbackCandidates).bind(...likes).all<any>();
+    rows=await env.DB.prepare("SELECT id,source_url,title,content,summary,kind,source_id,fetched_at,updated_at,created_at,source_hash,content_hash,chunk_index,chunk_count FROM knowledge_units WHERE "+where+" ORDER BY created_at DESC LIMIT "+KNOWLEDGE_RETRIEVAL_LIMITS.lexicalFallbackCandidates).bind(...likes).all<any>();
    } catch {
     rows=await env.DB.prepare("SELECT id,source_url,title,content,'' AS summary,'legacy' AS kind FROM knowledge_chunks WHERE "+where+" ORDER BY created_at DESC LIMIT "+KNOWLEDGE_RETRIEVAL_LIMITS.lexicalFallbackCandidates).bind(...likes).all<any>();
    }
@@ -140,16 +155,16 @@ export async function retrieveKnowledge(env:Env,query:string,bucket="chat",bucke
  }
  try{
   const [queryVector]=await embedTexts(env,[query.slice(0,KNOWLEDGE_RETRIEVAL_LIMITS.maxQueryCharacters)],bucket,bucketLimit);
-  const recent=await env.DB.prepare("SELECT id,source_url,title,content,summary,kind,embedding_json FROM knowledge_units WHERE embedding_json IS NOT NULL ORDER BY created_at DESC LIMIT "+KNOWLEDGE_RETRIEVAL_LIMITS.vectorCandidates).all<any>();
+  const recent=await env.DB.prepare("SELECT id,source_url,title,content,summary,kind,source_id,fetched_at,updated_at,created_at,source_hash,content_hash,chunk_index,chunk_count,embedding_json FROM knowledge_units WHERE embedding_json IS NOT NULL ORDER BY created_at DESC LIMIT "+KNOWLEDGE_RETRIEVAL_LIMITS.vectorCandidates).all<any>();
   for(const row of recent.results||[]){const vector=decodeVector(String(row.embedding_json||""));if(!vector.length)continue;
    const score=Math.max(0,cosineSimilarity(queryVector,vector))*0.75+(candidates.get(row.id)?.score||0);
    candidates.set(row.id,{...row,score});}
  }catch{/* lexical retrieval remains available when embeddings are over budget */}
  const ranked=[...candidates.values()].sort((a,b)=>b.score-a.score).slice(0,KNOWLEDGE_RETRIEVAL_LIMITS.finalChunks),selected:string[]=[],sources:KnowledgeSource[]=[];let used=0;
  for(const item of ranked){
-  const doc="[Knowledge: "+item.kind+"] "+(item.title||"Untitled")+"\nSource: "+item.source_url+"\n"+(item.summary?"Context: "+item.summary+"\n":"")+item.content.slice(0,KNOWLEDGE_RETRIEVAL_LIMITS.chunkCharacters);
+  const provenance=[item.source_id?"Source identity: "+item.source_id:"",item.fetched_at?"Fetched: "+item.fetched_at:"",item.chunk_count&&item.chunk_count>1?"Chunk: "+(Number(item.chunk_index||0)+1)+"/"+item.chunk_count:""].filter(Boolean).join("\n");\n  const doc="[Knowledge: "+item.kind+"] "+(item.title||"Untitled")+"\nSource: "+item.source_url+"\n"+(provenance?provenance+"\n":"")+(item.summary?"Context: "+item.summary+"\n":"")+item.content.slice(0,KNOWLEDGE_RETRIEVAL_LIMITS.chunkCharacters);
   const nextUsed=appendBoundedDocument(selected,doc,used);if(nextUsed===used)continue;used=nextUsed;
-  if(!sources.some(s=>s.url===item.source_url))sources.push({title:item.title||"Source",url:item.source_url,kind:item.kind,score:item.score});
+  if(!sources.some(s=>s.url===item.source_url))sources.push({title:item.title||"Source",url:item.source_url,kind:item.kind,score:item.score,sourceId:item.source_id||undefined,fetchedAt:item.fetched_at||undefined,indexedAt:item.updated_at||item.created_at||undefined,sourceHash:item.source_hash||undefined,contentHash:item.content_hash||undefined,chunkIndex:item.chunk_index,chunkCount:item.chunk_count});
  }
  if(terms.length){
   try{
