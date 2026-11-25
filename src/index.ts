@@ -314,7 +314,7 @@ export default {
           const kind=chunk.kind===undefined?"import":String(chunk.kind);
           if(!["import","web-crawl","osint"].includes(kind))continue;
           const suppliedContentHash=typeof chunk.content_hash==="string"?chunk.content_hash.trim().toLowerCase():"";
-          const expectedContentHash=await digest(source+"\\n"+kind+"\\n"+content);
+          const expectedContentHash=await digest(source+"\n"+kind+"\n"+content);
           if(suppliedContentHash&&(!/^[a-f0-9]{64}$/.test(suppliedContentHash)||suppliedContentHash!==expectedContentHash))continue;
           const sourceHash=typeof chunk.source_hash==="string"?chunk.source_hash.trim().toLowerCase():"";
           if(sourceHash&&!/^[a-f0-9]{64}$/.test(sourceHash))continue;
