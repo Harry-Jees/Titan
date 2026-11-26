@@ -329,8 +329,11 @@ export default {
             if(!Number.isFinite(fetchedTimestamp)||fetchedTimestamp>Date.now()+300000)continue;
             fetchedAt=new Date(fetchedTimestamp).toISOString();
           }
-          const chunkIndex=chunk.chunk_index===undefined?0:chunk.chunk_index;
-          const chunkCount=chunk.chunk_count===undefined?1:chunk.chunk_count;
+          const hasChunkIndex=chunk.chunk_index!==undefined;
+          const hasChunkCount=chunk.chunk_count!==undefined;
+          if(kind!=="import"&&(!hasChunkIndex||!hasChunkCount))continue;
+          const chunkIndex=hasChunkIndex?chunk.chunk_index:0;
+          const chunkCount=hasChunkCount?chunk.chunk_count:1;
           if(!Number.isSafeInteger(chunkIndex)||Number(chunkIndex)<0||
              !Number.isSafeInteger(chunkCount)||Number(chunkCount)<1||Number(chunkCount)>1000||
              Number(chunkIndex)>=Number(chunkCount))continue;
