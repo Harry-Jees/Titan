@@ -197,13 +197,14 @@ class ConditionalFetchTests(unittest.TestCase):
 
         first = TruncatedResponse(
             200,
-            {"content-type": "text/html", "content-length": "20"},
+            {"content-type": "text/html", "content-length": "20", "ETag": '"partial-rev"'},
         )
         second = FakeResponse(
             200,
             {"content-type": "text/html", "content-length": "8"},
             b"complete",
         )
+        metadata = {"ETag": '"previous-rev"', "Last-Modified": "Wed, 21 Oct 2015 07:28:00 GMT"}
         with (
             patch.object(crawler, "safe_get", side_effect=[first, second]) as safe_get,
             patch.object(crawler.time, "monotonic", return_value=100.0),
@@ -219,9 +220,10 @@ class ConditionalFetchTests(unittest.TestCase):
             patch.object(crawler, "MAX_HOSTS", 5),
             patch.object(crawler, "BUDGET_EXHAUSTED", False),
         ):
-            result = crawler.request_once("https://example.org/page")
+            result = crawler.request_once("https://example.org/page", response_metadata=metadata)
 
         self.assertEqual(result, (b"complete", "https://example.org/page", 200))
+        self.assertEqual(metadata, {})
         self.assertEqual(safe_get.call_count, 2)
         sleep.assert_called_once_with(1)
         self.assertTrue(first.closed)

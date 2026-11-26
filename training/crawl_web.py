@@ -330,11 +330,11 @@ def request_once(
                 response.close()
                 return None,None,code
 
-            if response_metadata is not None:
-                for header in ("ETag", "Last-Modified"):
-                    value = response.headers.get(header)
-                    if value is not None:
-                        response_metadata[header] = value
+            staged_metadata = {
+                header: value
+                for header in ("ETag", "Last-Modified")
+                if (value := response.headers.get(header)) is not None
+            }
             ctype=response.headers.get("content-type","").lower()
             if not any(x in ctype for x in ("text/html","application/xhtml+xml","application/xml","text/plain")):
                 response.close()
@@ -368,6 +368,9 @@ def request_once(
                 chunks.append(chunk)
             final=response.url
             response.close()
+            if response_metadata is not None:
+                response_metadata.clear()
+                response_metadata.update(staged_metadata)
             return b"".join(chunks),final,200
         except (requests.exceptions.SSLError, requests.exceptions.ProxyError) as exc:
             if response is not None:
