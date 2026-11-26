@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import worker from "../src/index";
 import { indexKnowledgeChunk } from "../src/knowledge";
 
 function createEnv(changes: number[] = [1]) {
@@ -19,7 +21,34 @@ function createEnv(changes: number[] = [1]) {
       return query;
     },
   };
-  return { env: { DB } as any, statements };
+  return { env: { DB, TITAN_ADMIN_TOKEN: "test-admin-token" } as any, statements };
+}
+
+function crawlerChunk(kind: "web-crawl" | "osint", coordinates: Record<string, number> = {}) {
+  const sourceUrl = "https://example.com/research";
+  const content = "A crawler-ingested source record with verifiable provenance.";
+  return {
+    source_url: sourceUrl,
+    title: "Crawler evidence",
+    content,
+    kind,
+    content_hash: createHash("sha256").update(sourceUrl + "\\n" + kind + "\\n" + content).digest("hex"),
+    source_hash: "a".repeat(64),
+    fetched_at: "2026-11-26T00:00:00.000Z",
+    ...(kind === "osint" ? { source_id: "test-osint" } : {}),
+    ...coordinates,
+  };
+}
+
+async function submitKnowledge(env: any, chunks: unknown[]) {
+  return worker.fetch(new Request("https://titan.test/knowledge", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer test-admin-token",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ chunks }),
+  }), env);
 }
 
 const baseInput = {
@@ -70,5 +99,46 @@ describe("knowledge ingestion provenance", () => {
 
     expect(inserted).toBe(false);
     expect(statements).toHaveLength(0);
+  });
+
+  it("rejects crawler records that omit the chunk index", async () => {
+    const { env, statements } = createEnv();
+    const response = await submitKnowledge(env, [crawlerChunk("web-crawl", { chunk_count: 2 })]);
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ accepted: 1, valid: 0, inserted: 0 });
+    expect(statements).toHaveLength(0);
+  });
+
+  it("rejects OSINT records that omit the chunk count", async () => {
+    const { env, statements } = createEnv();
+    const response = await submitKnowledge(env, [crawlerChunk("osint", { chunk_index: 0 })]);
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ accepted: 1, valid: 0, inserted: 0 });
+    expect(statements).toHaveLength(0);
+  });
+
+  it("accepts crawler records with explicit chunk coordinates", async () => {
+    const { env, statements } = createEnv();
+    const response = await submitKnowledge(env, [crawlerChunk("web-crawl", { chunk_index: 1, chunk_count: 2 })]);
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ accepted: 1, valid: 1, inserted: 1 });
+    expect(statements[0].params.slice(-2)).toEqual([1, 2]);
+  });
+
+  it("keeps default chunk coordinates for manual imports", async () => {
+    const { env, statements } = createEnv();
+    const response = await submitKnowledge(env, [{
+      source_url: "https://example.com/manual-import",
+      title: "Manual import",
+      content: "A manually imported knowledge record without crawler coordinates.",
+      kind: "import",
+    }]);
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ accepted: 1, valid: 1, inserted: 1 });
+    expect(statements[0].params.slice(-2)).toEqual([0, 1]);
   });
 });
