@@ -32,7 +32,7 @@ function crawlerChunk(kind: "web-crawl" | "osint", coordinates: Record<string, n
     title: "Crawler evidence",
     content,
     kind,
-    content_hash: createHash("sha256").update(sourceUrl + "\\n" + kind + "\\n" + content).digest("hex"),
+    content_hash: createHash("sha256").update(sourceUrl + "\n" + kind + "\n" + content).digest("hex"),
     source_hash: "a".repeat(64),
     fetched_at: "2026-11-26T00:00:00.000Z",
     ...(kind === "osint" ? { source_id: "test-osint" } : {}),
