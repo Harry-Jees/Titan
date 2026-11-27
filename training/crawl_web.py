@@ -74,7 +74,7 @@ def graceful_stop_signals():
             signal.signal(signum, handler)
 
 
-def crawl_control_reason():
+def control_reason():
     """Return a local pause/stop request without introducing a remote control surface."""
     if STOP_REQUESTED:
         return "signal"
@@ -532,7 +532,7 @@ def _run_crawl():
     stop_reason = None
     with OUT.open("a",encoding="utf-8") as corpus,CYCLE_OUT.open("w",encoding="utf-8") as cycle:
         while queue and fetched_count<TARGET and not BUDGET_EXHAUSTED:
-            stop_reason = crawl_control_reason()
+            stop_reason = control_reason()
             if stop_reason:
                 break
             url=queue.popleft()
@@ -544,15 +544,17 @@ def _run_crawl():
                 headers=conditional_headers(previous_validators),
                 response_metadata=response_metadata,
             )
-            pending_stop = crawl_control_reason()
+            pending_stop = control_reason()
             if status=="budget-exhausted":
                 queue.appendleft(url)
                 stop_reason = "budget-exhausted"
                 break
-            if pending_stop and status not in (200, 304):
-                queue.appendleft(url)
+            if pending_stop:
+                if status not in (200, 304):
+                    queue.appendleft(url)
+                    stop_reason = pending_stop
+                    break
                 stop_reason = pending_stop
-                break
             if status == 304:
                 unchanged_validators = merge_http_validators(
                     previous_validators, response_metadata, preserve_missing=True
@@ -567,6 +569,8 @@ def _run_crawl():
                 last_crawled_at[url]=time.time()
                 fetched_count+=1
                 not_modified_count+=1
+                if stop_reason:
+                    break
                 continue
             if status == 200 and not body:
                 # An empty representation was not indexed. Do not retain a validator
@@ -575,6 +579,8 @@ def _run_crawl():
                 seen_urls.add(url)
                 last_crawled_at[url]=time.time()
                 fetched_count+=1
+                if stop_reason:
+                    break
                 continue
             if not body or status!=200 or not final: continue
 
@@ -595,6 +601,8 @@ def _run_crawl():
             seen_hashes.add(item["content_sha256"])
             line=json.dumps(item,ensure_ascii=False)+"\n"
             corpus.write(line); corpus.flush(); cycle.write(line); cycle.flush(); new_count+=1
+            if stop_reason:
+                break
             if fetched_count%100==0:
                 print(f"Fetched {fetched_count}/{TARGET}; new={new_count}; queue={len(queue)}")
 
