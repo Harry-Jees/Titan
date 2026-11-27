@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from collections import deque
@@ -9,6 +10,27 @@ from training import crawl_web as crawler
 
 
 class CrawlerControlTests(unittest.TestCase):
+    def test_control_files_and_signal_state_request_pause_or_stop(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pause_file = Path(directory) / "pause"
+            stop_file = Path(directory) / "stop"
+            pause_file.touch()
+            with patch.dict(os.environ, {
+                "TITAN_CRAWL_PAUSE_FILE": str(pause_file),
+                "TITAN_CRAWL_STOP_FILE": "",
+            }):
+                self.assertEqual(crawler.control_reason(), "pause-file")
+
+            stop_file.touch()
+            with patch.dict(os.environ, {
+                "TITAN_CRAWL_PAUSE_FILE": str(pause_file),
+                "TITAN_CRAWL_STOP_FILE": str(stop_file),
+            }):
+                self.assertEqual(crawler.control_reason(), "stop-file")
+
+        with patch.object(crawler, "STOP_REQUESTED", True):
+            self.assertEqual(crawler.control_reason(), "signal")
+
     def _run_main(self, directory, *, initial_state, control_results, fetch_result):
         root = Path(directory)
         seeds = root / "seeds.txt"
