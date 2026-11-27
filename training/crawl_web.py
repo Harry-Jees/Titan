@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Resumable, robots-aware sitemap crawler with per-host pacing and bounded downloads."""
 from __future__ import annotations
-import gzip, hashlib, ipaddress, io, json, os, re, sys, time, zlib
+import gzip, hashlib, ipaddress, io, json, os, re, signal, sys, time, zlib
+from contextlib import contextmanager
 from collections import deque
 from pathlib import Path
 from urllib.parse import urljoin, urlparse, urldefrag
@@ -46,6 +47,50 @@ TOTAL_BYTES=0
 STARTED_AT=time.monotonic()
 REQUESTED_HOSTS:set[str]=set()
 BUDGET_EXHAUSTED=False
+STOP_REQUESTED = False
+
+
+def _handle_stop_signal(_signum, _frame):
+    global STOP_REQUESTED
+    STOP_REQUESTED = True
+
+
+@contextmanager
+def graceful_stop_signals():
+    """Convert SIGINT/SIGTERM into a bounded stop at the next checkpoint boundary."""
+    global STOP_REQUESTED
+    STOP_REQUESTED = False
+    previous = {}
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        try:
+            previous[signum] = signal.signal(signum, _handle_stop_signal)
+        except (ValueError, OSError):
+            # Signal handlers can only be installed from the main interpreter thread.
+            continue
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def crawl_control_reason():
+    """Return a local pause/stop request without introducing a remote control surface."""
+    if STOP_REQUESTED:
+        return "signal"
+    for variable, reason in (
+        ("TITAN_CRAWL_STOP_FILE", "stop-file"),
+        ("TITAN_CRAWL_PAUSE_FILE", "pause-file"),
+    ):
+        configured = os.getenv(variable, "").strip()
+        if not configured:
+            continue
+        try:
+            if Path(configured).is_file():
+                return reason
+        except OSError:
+            return "control-file-error"
+    return None
 
 # Sitemap documents are untrusted input. Bound both compressed and expanded
 # data, parser work and discovered locations before adding URLs to the queue.
@@ -450,7 +495,7 @@ def extract(url:str,html:bytes,final_url:str):
             "license_note":"Check source terms before reuse for training."}
 
 
-def main():
+def _run_crawl():
     if not SEEDS.exists(): raise SystemExit(f"Seed list missing: {SEEDS}")
     seeds=[line.strip() for line in SEEDS.read_text(encoding="utf-8").splitlines() if line.strip() and not line.lstrip().startswith("#")]
     state={"seen_urls":[],"seen_hashes":[],"last_crawled_at":{},"remaining_queue":[]}
@@ -484,8 +529,12 @@ def main():
     fetched_count=0
     new_count=0
     not_modified_count=0
+    stop_reason = None
     with OUT.open("a",encoding="utf-8") as corpus,CYCLE_OUT.open("w",encoding="utf-8") as cycle:
         while queue and fetched_count<TARGET and not BUDGET_EXHAUSTED:
+            stop_reason = crawl_control_reason()
+            if stop_reason:
+                break
             url=queue.popleft()
             if not allowed(url): continue
             previous_validators = http_validators.get(url, {})
@@ -495,7 +544,15 @@ def main():
                 headers=conditional_headers(previous_validators),
                 response_metadata=response_metadata,
             )
-            if status=="budget-exhausted": break
+            pending_stop = crawl_control_reason()
+            if status=="budget-exhausted":
+                queue.appendleft(url)
+                stop_reason = "budget-exhausted"
+                break
+            if pending_stop and status not in (200, 304):
+                queue.appendleft(url)
+                stop_reason = pending_stop
+                break
             if status == 304:
                 unchanged_validators = merge_http_validators(
                     previous_validators, response_metadata, preserve_missing=True
@@ -510,6 +567,14 @@ def main():
                 last_crawled_at[url]=time.time()
                 fetched_count+=1
                 not_modified_count+=1
+                continue
+            if status == 200 and not body:
+                # An empty representation was not indexed. Do not retain a validator
+                # for an older body, or a later 304 could falsely refresh stale content.
+                http_validators.pop(url, None)
+                seen_urls.add(url)
+                last_crawled_at[url]=time.time()
+                fetched_count+=1
                 continue
             if not body or status!=200 or not final: continue
 
@@ -546,8 +611,11 @@ def main():
         "total_bytes":TOTAL_BYTES,
         "hosts_touched":len(REQUESTED_HOSTS),
         "budget_exhausted":BUDGET_EXHAUSTED,
+        "stop_reason":stop_reason,
+        "paused":stop_reason == "pause-file",
+        "stopped":stop_reason in {"signal", "stop-file", "control-file-error"},
     }
-    STATE.write_text(json.dumps({
+    checkpoint = {
         "seen_urls":sorted(seen_urls),
         "seen_hashes":sorted(seen_hashes),
         "last_crawled_at":last_crawled_at,
@@ -562,10 +630,28 @@ def main():
         "total_bytes":TOTAL_BYTES,
         "hosts_touched":sorted(REQUESTED_HOSTS),
         "budget_exhausted":BUDGET_EXHAUSTED,
-    }),encoding="utf-8")
+        "stop_reason":stop_reason,
+        "paused":stop_reason == "pause-file",
+        "stopped":stop_reason in {"signal", "stop-file", "control-file-error"},
+    }
+    temporary = STATE.with_name(STATE.name + ".tmp")
+    try:
+        temporary.write_text(json.dumps(checkpoint), encoding="utf-8")
+        temporary.replace(STATE)
+    except OSError:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     print(json.dumps(summary,sort_keys=True))
-    if fetched_count<TARGET:
+    if fetched_count<TARGET and stop_reason not in {"pause-file", "stop-file", "signal"}:
         print("Fetch target not met: source availability, robots rules, queue depth or an aggregate budget may constrain this cycle.",file=sys.stderr)
+
+
+def main():
+    with graceful_stop_signals():
+        _run_crawl()
 
 
 if __name__=="__main__":
