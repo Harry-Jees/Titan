@@ -129,6 +129,8 @@ def _sitemap_locations(
     sitemap_url: str,
     final_url: str,
     budget: int,
+    *,
+    should_stop=None,
 ) -> tuple[list[str], list[str]]:
     """Extract same-origin page and nested-sitemap URLs with bounded XML work."""
     if budget <= 0:
@@ -163,6 +165,9 @@ def _sitemap_locations(
                     break
         element.clear()
         depth -= 1
+        # Keep large, bounded XML documents responsive to local pause/stop controls.
+        if should_stop is not None and elements % 256 == 0 and should_stop():
+            break
 
     return pages, nested
 
@@ -448,35 +453,89 @@ def allowed(url:str)->bool:
         ROBOTS[origin]=parser
     return ROBOTS[origin].can_fetch(UA,url)
 
-def sitemap_urls(seed:str,budget:int)->list[str]:
-    p=urlparse(seed); candidates=[seed.rstrip("/")+"/robots.txt",seed.rstrip("/")+"/sitemap.xml",f"{p.scheme}://{p.netloc}/sitemap.xml"]
-    queue=deque()
+def sitemap_urls(seed: str, budget: int, *, should_stop=None) -> list[str]:
+    """Discover bounded same-origin sitemap URLs while honoring pause/stop requests."""
+    stop_requested = should_stop or control_reason
+    found: list[str] = []
+    if stop_requested():
+        return found
+
+    parsed_seed = urlparse(seed)
+    candidates = [
+        seed.rstrip("/") + "/robots.txt",
+        seed.rstrip("/") + "/sitemap.xml",
+        f"{parsed_seed.scheme}://{parsed_seed.netloc}/sitemap.xml",
+    ]
+    queue = deque()
+
     for candidate in candidates:
+        if stop_requested():
+            break
         if candidate.endswith("robots.txt"):
-            body,_,status=request_once(candidate)
-            if body and status==200:
-                for line in body.decode("utf-8","ignore").splitlines():
+            body, _, status = request_once(candidate)
+            if stop_requested():
+                break
+            if body and status == 200:
+                for line in body.decode("utf-8", "ignore").splitlines():
+                    if stop_requested():
+                        return found
                     if line.lower().startswith("sitemap:"):
-                        link=clean_url(line.split(":",1)[1].strip())
-                        if link and urlparse(link).netloc==p.netloc and len(queue)<MAX_SITEMAP_LOCATIONS: queue.append(link)
-        else: queue.append(candidate)
-    seen_maps=set(); found=[]
-    while queue and len(found)<budget and len(seen_maps)<500 and not BUDGET_EXHAUSTED:
-        sitemap=queue.popleft()
-        if sitemap in seen_maps or not public_url(sitemap) or urlparse(sitemap).netloc!=p.netloc or not allowed(sitemap): continue
-        seen_maps.add(sitemap); body,final,status=request_once(sitemap)
-        if not body or status!=200: continue
+                        link = clean_url(line.split(":", 1)[1].strip())
+                        if (
+                            link
+                            and urlparse(link).netloc == parsed_seed.netloc
+                            and len(queue) < MAX_SITEMAP_LOCATIONS
+                        ):
+                            queue.append(link)
+        else:
+            queue.append(candidate)
+
+    seen_maps = set()
+    while queue and len(found) < budget and len(seen_maps) < 500 and not BUDGET_EXHAUSTED:
+        if stop_requested():
+            break
+        sitemap = queue.popleft()
+        if (
+            sitemap in seen_maps
+            or not public_url(sitemap)
+            or urlparse(sitemap).netloc != parsed_seed.netloc
+        ):
+            continue
+        if not allowed(sitemap):
+            continue
+        if stop_requested():
+            break
+
+        seen_maps.add(sitemap)
+        body, final, status = request_once(sitemap)
+        if stop_requested():
+            break
+        if not body or status != 200:
+            continue
         try:
-            pages, nested = _sitemap_locations(body, sitemap, final or sitemap, budget - len(found))
+            pages, nested = _sitemap_locations(
+                body,
+                sitemap,
+                final or sitemap,
+                budget - len(found),
+                should_stop=stop_requested,
+            )
         except (ET.ParseError, SitemapLimitError, OSError, EOFError):
             continue
+
         found.extend(pages[:max(0, budget - len(found))])
+        if stop_requested():
+            break
         for link in nested:
+            if stop_requested():
+                break
             if len(queue) >= MAX_SITEMAP_LOCATIONS:
                 break
             if link not in seen_maps and link not in queue:
                 queue.append(link)
+
     return found
+
 
 def extract(url:str,html:bytes,final_url:str):
     if not public_url(final_url): return None
@@ -519,20 +578,32 @@ def _run_crawl():
                 http_validators[normalized_url] = normalized_values
     discovered=[]
     per_seed=max(100,min(5000,TARGET//max(1,len(seeds))*3))
+    stop_reason = None
+
+    def check_discovery_control():
+        nonlocal stop_reason
+        reason = control_reason()
+        if reason:
+            stop_reason = reason
+        return reason
+
+    stop_reason = check_discovery_control()
     for seed in seeds:
-        if BUDGET_EXHAUSTED: break
-        if not public_url(seed): continue
-        discovered.extend(sitemap_urls(seed,per_seed))
+        if stop_reason or BUDGET_EXHAUSTED:
+            break
+        if not public_url(seed):
+            continue
+        discovered.extend(sitemap_urls(seed, per_seed, should_stop=check_discovery_control))
+        check_discovery_control()
 
     queue=build_frontier(discovered,state,now=time.time())
     OUT.parent.mkdir(parents=True,exist_ok=True); CYCLE_OUT.parent.mkdir(parents=True,exist_ok=True)
     fetched_count=0
     new_count=0
     not_modified_count=0
-    stop_reason = None
     with OUT.open("a",encoding="utf-8") as corpus,CYCLE_OUT.open("w",encoding="utf-8") as cycle:
         while queue and fetched_count<TARGET and not BUDGET_EXHAUSTED:
-            stop_reason = control_reason()
+            stop_reason = stop_reason or control_reason()
             if stop_reason:
                 break
             url=queue.popleft()
