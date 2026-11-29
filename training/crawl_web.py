@@ -151,6 +151,9 @@ def _sitemap_locations(
                 raise SitemapLimitError("Sitemap XML nesting exceeds the safety limit.")
             if elements > MAX_SITEMAP_ELEMENTS:
                 raise SitemapLimitError("Sitemap XML element count exceeds the safety limit.")
+            # Check on start events so a stop is observed even in deeply nested XML.
+            if should_stop is not None and elements % 256 == 0 and should_stop():
+                break
             continue
 
         if element.tag.rsplit("}", 1)[-1].lower() == "loc" and element.text:
@@ -165,9 +168,6 @@ def _sitemap_locations(
                     break
         element.clear()
         depth -= 1
-        # Keep large, bounded XML documents responsive to local pause/stop controls.
-        if should_stop is not None and elements % 256 == 0 and should_stop():
-            break
 
     return pages, nested
 
