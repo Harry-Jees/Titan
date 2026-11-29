@@ -47,7 +47,7 @@ class CrawlerControlTests(unittest.TestCase):
             patch.object(crawler, "OUT", corpus),
             patch.object(crawler, "CYCLE_OUT", cycle),
             patch.object(crawler, "TARGET", 1),
-            patch.object(crawler, "sitemap_urls", return_value=[]),
+            patch.object(crawler, "sitemap_urls", return_value=[]) as sitemap_urls,
             patch.object(crawler, "build_frontier", return_value=deque([url])),
             patch.object(crawler, "allowed", return_value=True),
             patch.object(crawler, "request_once", return_value=fetch_result) as request_once,
@@ -57,11 +57,11 @@ class CrawlerControlTests(unittest.TestCase):
         ):
             crawler.main()
 
-        return json.loads(state_path.read_text(encoding="utf-8")), request_once, state_path
+        return json.loads(state_path.read_text(encoding="utf-8")), request_once, sitemap_urls, state_path
 
     def test_pause_before_fetch_preserves_the_unprocessed_frontier_atomically(self):
         with tempfile.TemporaryDirectory() as directory:
-            saved, request_once, state_path = self._run_main(
+            saved, request_once, sitemap_urls, state_path = self._run_main(
                 directory,
                 initial_state={"remaining_queue": ["https://example.org/page"]},
                 control_results=["pause-file"],
@@ -69,6 +69,7 @@ class CrawlerControlTests(unittest.TestCase):
             )
 
             request_once.assert_not_called()
+            sitemap_urls.assert_not_called()
             self.assertEqual(saved["remaining_queue"], ["https://example.org/page"])
             self.assertEqual(saved["stop_reason"], "pause-file")
             self.assertTrue(saved["paused"])
@@ -77,10 +78,10 @@ class CrawlerControlTests(unittest.TestCase):
 
     def test_stop_during_a_failed_fetch_requeues_the_inflight_url(self):
         with tempfile.TemporaryDirectory() as directory:
-            saved, request_once, _ = self._run_main(
+            saved, request_once, _, _ = self._run_main(
                 directory,
                 initial_state={"remaining_queue": ["https://example.org/page"]},
-                control_results=[None, "signal"],
+                control_results=[None, None, None, "signal"],
                 fetch_result=(None, None, "timeout"),
             )
 
@@ -98,7 +99,7 @@ class CrawlerControlTests(unittest.TestCase):
                     "remaining_queue": [url],
                     "http_validators": {url: {"etag": '"old-representation"'}},
                 },
-                control_results=[None, None],
+                control_results=[None, None, None, None],
                 fetch_result=(b"", url, 200),
             )
 
@@ -106,6 +107,64 @@ class CrawlerControlTests(unittest.TestCase):
             self.assertNotIn(url, saved.get("http_validators", {}))
             self.assertEqual(saved["fetched_pages"], 1)
             self.assertEqual(saved["remaining_queue"], [])
+
+
+    def test_sitemap_discovery_honors_pause_before_any_network_request(self):
+        with patch.object(crawler, "request_once") as request_once:
+            discovered = crawler.sitemap_urls(
+                "https://example.org",
+                10,
+                should_stop=lambda: "pause-file",
+            )
+
+        self.assertEqual(discovered, [])
+        request_once.assert_not_called()
+
+    def test_sitemap_discovery_stops_after_robots_before_fetching_sitemaps(self):
+        checks = iter([None, None, "stop-file"])
+
+        def should_stop():
+            return next(checks)
+
+        robots_url = "https://example.org/robots.txt"
+        with patch.object(
+            crawler,
+            "request_once",
+            return_value=(b"", robots_url, 404),
+        ) as request_once:
+            discovered = crawler.sitemap_urls(
+                "https://example.org",
+                10,
+                should_stop=should_stop,
+            )
+
+        self.assertEqual(discovered, [])
+        request_once.assert_called_once_with(robots_url)
+
+    def test_large_sitemap_parser_checks_stop_during_xml_iteration(self):
+        entries = b"".join(
+            f"<url><loc>https://example.org/{index}</loc></url>".encode()
+            for index in range(300)
+        )
+        body = b"<urlset>" + entries + b"</urlset>"
+        stop_checks = []
+
+        def should_stop():
+            stop_checks.append(True)
+            return True
+
+        pages, nested = crawler._sitemap_locations(
+            body,
+            "https://example.org/sitemap.xml",
+            "https://example.org/sitemap.xml",
+            300,
+            should_stop=should_stop,
+        )
+
+        self.assertEqual(nested, [])
+        self.assertGreater(len(pages), 0)
+        self.assertLess(len(pages), 300)
+        self.assertEqual(len(stop_checks), 1)
 
 
 if __name__ == "__main__":
