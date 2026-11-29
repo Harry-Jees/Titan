@@ -93,7 +93,7 @@ class CrawlerControlTests(unittest.TestCase):
     def test_empty_successful_response_clears_old_validators(self):
         url = "https://example.org/page"
         with tempfile.TemporaryDirectory() as directory:
-            saved, request_once, _ = self._run_main(
+            saved, request_once, _, _ = self._run_main(
                 directory,
                 initial_state={
                     "remaining_queue": [url],
