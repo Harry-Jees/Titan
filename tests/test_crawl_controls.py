@@ -186,5 +186,45 @@ class CrawlerControlTests(unittest.TestCase):
             self.assertFalse(saved["stopped"])
 
 
+    def test_checkpoint_loader_recovers_valid_atomic_temp_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "state.json"
+            temporary_path = state_path.with_name(state_path.name + ".tmp")
+            state_path.write_text("{truncated", encoding="utf-8")
+            expected = {
+                "seen_urls": ["https://example.org/seen"],
+                "seen_hashes": ["known-hash"],
+                "last_crawled_at": {"https://example.org/seen": 1234.0},
+                "remaining_queue": ["https://example.org/pending"],
+                "http_validators": {},
+            }
+            temporary_path.write_text(json.dumps(expected), encoding="utf-8")
+
+            self.assertEqual(crawler._load_checkpoint(state_path), expected)
+
+    def test_checkpoint_loader_prefers_valid_primary_over_stale_temp_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "state.json"
+            temporary_path = state_path.with_name(state_path.name + ".tmp")
+            primary = {"remaining_queue": ["https://example.org/current"]}
+            stale = {"remaining_queue": ["https://example.org/stale"]}
+            state_path.write_text(json.dumps(primary), encoding="utf-8")
+            temporary_path.write_text(json.dumps(stale), encoding="utf-8")
+
+            self.assertEqual(crawler._load_checkpoint(state_path), primary)
+
+    def test_checkpoint_loader_rejects_malformed_temporary_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "state.json"
+            temporary_path = state_path.with_name(state_path.name + ".tmp")
+            state_path.write_text("{truncated", encoding="utf-8")
+            temporary_path.write_text(
+                json.dumps({"remaining_queue": [123]}),
+                encoding="utf-8",
+            )
+
+            self.assertEqual(crawler._load_checkpoint(state_path), {})
+
+
 if __name__ == "__main__":
     unittest.main()
