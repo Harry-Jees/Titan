@@ -161,7 +161,7 @@ describe("untrusted research prompt boundary", () => {
       title: "Research",
       text: hostileText,
       contentHash: "a".repeat(64),
-      fetchedAt: "2026-11-30T00:00:00.000Z",
+      links: [],
     };
 
     const serialized = serializeUntrustedKnowledgeEvidence("Prior retrieved evidence.", page);
