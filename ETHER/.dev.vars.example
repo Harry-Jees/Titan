@@ -1,3 +1,12 @@
 # Copy to .dev.vars for local development. Use a long random value.
 ETHER_ACCESS_TOKEN=replace-with-a-long-random-secret
 ETHER_MODEL=@cf/zai-org/glm-4.7-flash
+
+
+# Optional Slack integration; configure only after creating the app with
+# the approved scopes and Events API subscriptions in docs/SLACK.md.
+# SLACK_SIGNING_SECRET=
+# SLACK_BOT_TOKEN=
+# SLACK_TEAM_ID=
+# SLACK_OWNER_USER_ID=
+# SLACK_APP_ID=
