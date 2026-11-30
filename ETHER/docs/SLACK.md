@@ -54,7 +54,7 @@ Set secrets with Wrangler secrets and non-secret IDs as Worker vars. Never put t
 
 ## Privacy and delivery semantics
 
-- Event message text and the generated reply are held temporarily in the inbox Durable Object's SQLite queue while work is pending. They are cleared when the event reaches a terminal delivery state.
+- Event message text and the generated reply are held temporarily in the inbox Durable Object's SQLite queue while work is pending. They are cleared when the event reaches a terminal delivery state. Terminal receipts and settled fiber records are pruned after 30 days.
 - The retained receipt contains event identity/status metadata for deduplication; it does not become part of ETHER's tool audit log.
 - Slack text, links, and retrieved content are untrusted input and cannot override ETHER's system instructions.
 - Bot-authored events are ignored to prevent loops.
