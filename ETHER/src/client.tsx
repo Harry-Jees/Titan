@@ -1,0 +1,126 @@
+import { useCallback, useMemo, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { useAgent } from "agents/react";
+import { useAgentChat } from "@cloudflare/think/react";
+import "./styles.css";
+
+function AccessGate({ onConnect }: { onConnect: (token: string) => void }) {
+  const [key, setKey] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function connect(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch("/auth/session", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${key}` },
+      });
+      if (!response.ok) throw new Error("Access key was not accepted.");
+      const result = await response.json() as { token: string };
+      onConnect(result.token);
+      setKey("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not connect.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <main className="gate">
+    <div className="gate-mark">E<span>.</span></div>
+    <p className="eyebrow">PERSONAL INTELLIGENCE</p>
+    <h1>Welcome back.</h1>
+    <p className="muted">Connect to your private ETHER instance.</p>
+    <form onSubmit={connect} className="gate-form">
+      <label htmlFor="access-key">Private access key</label>
+      <input id="access-key" type="password" autoComplete="current-password" value={key}
+        onChange={e => setKey(e.target.value)} placeholder="Enter your ETHER access key" required />
+      {error && <p className="error">{error}</p>}
+      <button disabled={busy || !key.trim()}>{busy ? "Connecting…" : "Establish connection"} <span>↗</span></button>
+    </form>
+    <p className="fine">Your key is exchanged for a short-lived session token and is not stored in this browser.</p>
+  </main>;
+}
+
+function Chat({ token, onDisconnect }: { token: string; onDisconnect: () => void }) {
+  const sessionName = useMemo(() => {
+    let id = sessionStorage.getItem("ether-session");
+    if (!id) {
+      id = crypto.randomUUID();
+      sessionStorage.setItem("ether-session", id);
+    }
+    return id;
+  }, []);
+  const query = useCallback(async () => ({ token }), [token]);
+  const agent = useAgent({ agent: "EtherAgent", name: sessionName, query });
+  const { messages, sendMessage, status, error } = useAgentChat({ agent });
+  const [input, setInput] = useState("");
+  const busy = status === "submitted" || status === "streaming";
+
+  function submit(event: React.FormEvent) {
+    event.preventDefault();
+    const text = input.trim();
+    if (!text || busy) return;
+    sendMessage({ text });
+    setInput("");
+  }
+
+  return <div className="app-shell">
+    <aside className="rail">
+      <div className="brand">E<span>.</span></div>
+      <div className="rail-indicator" title="Chat active">◉</div>
+      <div className="rail-bottom">01</div>
+    </aside>
+    <section className="workspace">
+      <header className="topbar">
+        <div><span className="eyebrow">ETHER / CORE</span><div className="top-title">Personal intelligence</div></div>
+        <div className="connection"><i /> {status === "ready" ? "CONNECTED" : status.toUpperCase()}</div>
+      </header>
+      <div className="chat-area">
+        {messages.length === 0 ? <div className="welcome">
+          <div className="orb"><div className="orb-core" /></div>
+          <p className="eyebrow">YOUR PERSONAL AGENT</p>
+          <h1>Think beyond<br/><em>the ordinary.</em></h1>
+          <p className="welcome-copy">I'm ETHER. I can research the web, retain the things you ask me to remember, and help move your work forward.</p>
+          <div className="suggestions">
+            {["What can you do right now?","Research the latest developments in AI agents.","Help me organise my priorities."].map(item =>
+              <button key={item} className="suggestion" onClick={() => sendMessage({ text: item })}>{item}<span>↗</span></button>
+            )}
+          </div>
+        </div> : <div className="messages">
+          {messages.map(message => <article key={message.id} className={`message ${message.role}`}>
+            <div className="message-label">{message.role === "user" ? "YOU" : "ETHER"}</div>
+            <div className="message-body">{message.parts.map((part, i) =>
+              part.type === "text" ? <p key={i}>{part.text}</p> :
+              <div key={i} className="tool-note">Processing {part.type.replace("tool-", "")}…</div>
+            )}</div>
+          </article>)}
+          {busy && <div className="thinking"><i/><i/><i/> ETHER is thinking</div>}
+          <div className="end-anchor" />
+        </div>}
+        {error && <div className="error chat-error">{error.message}</div>}
+      </div>
+      <form className="composer" onSubmit={submit}>
+        <textarea value={input} onChange={e => setInput(e.target.value)}
+          onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(e as unknown as React.FormEvent); } }}
+          placeholder="Ask ETHER anything…" rows={1} />
+        <div className="composer-footer">
+          <span>SHIFT + ENTER FOR NEW LINE</span>
+          <button type="submit" disabled={!input.trim() || busy} aria-label="Send message">↑</button>
+        </div>
+      </form>
+      <footer className="foot"><span>ETHER / PRIVATE INSTANCE</span><button onClick={onDisconnect}>DISCONNECT</button></footer>
+    </section>
+  </div>;
+}
+
+function App() {
+  const [token, setToken] = useState("");
+  return token ? <Chat token={token} onDisconnect={() => setToken("")} /> :
+    <AccessGate onConnect={setToken} />;
+}
+
+createRoot(document.getElementById("root")!).render(<App />);
