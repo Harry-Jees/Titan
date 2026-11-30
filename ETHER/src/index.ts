@@ -154,7 +154,8 @@ export class EtherAgent extends Think<Env> {
       return { id, status: current[0]?.status || "not_found", changed: false };
     }
     const updated = this.sql`UPDATE ether_approvals SET status = ${decision}, decided_at = ${now}
-      WHERE id = ${id} AND status = 'pending' AND expires_at > ${now} RETURNING id`;
+      WHERE id = ${id} AND status = 'pending' AND expires_at > ${now} RETURNING id`
+      as Array<{ id: string }>;
     const rows = this.sql`SELECT id, status FROM ether_approvals WHERE id = ${id} LIMIT 1`
       as Array<{ id: string; status: string }>;
     return { id, status: rows[0]?.status || "not_found", changed: updated.length > 0 };
