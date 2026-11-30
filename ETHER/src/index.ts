@@ -237,9 +237,13 @@ async function verifySessionToken(token: string | null, secret: string): Promise
   try {
     const payload = JSON.parse(new TextDecoder().decode(fromBase64Url(parts[1])));
     const header = JSON.parse(new TextDecoder().decode(fromBase64Url(parts[0])));
-    if (header.alg !== "HS256" || payload.iss !== "ether" || payload.sub !== "owner" ||
-        payload.scope !== "agent:connect" || typeof payload.exp !== "number" ||
-        payload.exp <= Math.floor(Date.now() / 1000)) return false;
+    const now = Math.floor(Date.now() / 1000);
+    if (header.alg !== "HS256" || header.typ !== "JWT" ||
+        payload.iss !== "ether" || payload.sub !== "owner" ||
+        payload.scope !== "agent:connect" ||
+        typeof payload.iat !== "number" || typeof payload.exp !== "number" ||
+        payload.iat > now + 30 || payload.iat < now - 15 * 60 ||
+        payload.exp <= now || payload.exp > payload.iat + 15 * 60) return false;
     const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
     return crypto.subtle.verify("HMAC", key, fromBase64Url(parts[2]), new TextEncoder().encode(`${parts[0]}.${parts[1]}`));
   } catch {
@@ -252,7 +256,9 @@ async function authorized(request: Request, env: Env): Promise<boolean> {
   if (!expected || expected.length < 32) return false;
   const supplied = request.headers.get("authorization") || "";
   if (!supplied.startsWith("Bearer ")) return false;
-  const actualHash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(supplied.slice(7))));
+  const candidate = supplied.slice(7);
+  if (candidate.length !== expected.length || candidate.length > 512) return false;
+  const actualHash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(candidate)));
   const expectedHash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(expected)));
   let difference = 0;
   for (let i = 0; i < actualHash.length; i++) difference |= actualHash[i] ^ expectedHash[i];
