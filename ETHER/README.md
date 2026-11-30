@@ -8,6 +8,7 @@ ETHER is a personal autonomous agent hosted on Cloudflare. It lives in this fold
 - Persistent writable session memory plus explicit save/recall tools
 - Read-only public web search and current-time tools
 - Privacy-preserving audit trail for tool execution (tool name and outcome only)
+- Owner-controlled emergency STOP blocks tool execution across sessions
 - React chat interface with a short-lived session-token exchange
 - Private access key never placed in the WebSocket URL
 - GitHub Actions typecheck, Vite build, and Wrangler dry-run
