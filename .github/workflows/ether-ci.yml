@@ -27,6 +27,8 @@ jobs:
         run: npm install --no-audit --no-fund
       - name: Typecheck
         run: npm run typecheck
+      - name: Unit tests
+        run: npm test
       - name: Build UI and Worker
         run: npm run build
       - name: Wrangler dry run
