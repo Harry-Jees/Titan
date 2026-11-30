@@ -30,8 +30,16 @@ export class EtherAgent extends Think<Env> {
     );
   }
 
-  getSystemPrompt() {
-    return SYSTEM_PROMPT;
+  configureSession(session: any) {
+    return session
+      .withContext("soul", {
+        provider: { get: async () => SYSTEM_PROMPT },
+      })
+      .withContext("memory", {
+        description: "Important user facts and preferences explicitly saved for future conversations.",
+        maxTokens: 2000,
+      })
+      .withCachedPrompt();
   }
 
   private ensureMemoryTable() {
@@ -46,16 +54,12 @@ export class EtherAgent extends Think<Env> {
     return {
       current_time: tool({
         description: "Get the current UTC date and time.",
-        parameters: z.object({}),
+        inputSchema: z.object({}),
         execute: async () => new Date().toISOString(),
       }),
-
       remember: tool({
-        description:
-          "Save a durable note only when the user explicitly asks ETHER to remember something. Do not save secrets, passwords, or payment credentials.",
-        parameters: z.object({
-          content: z.string().min(1).max(2000).describe("The concise fact or preference to remember"),
-        }),
+        description: "Save a durable note only when the user explicitly asks ETHER to remember something. Never save passwords, secrets, or payment credentials.",
+        inputSchema: z.object({ content: z.string().min(1).max(2000) }),
         execute: async ({ content }) => {
           this.ensureMemoryTable();
           const id = crypto.randomUUID();
@@ -63,12 +67,9 @@ export class EtherAgent extends Think<Env> {
           return { saved: true, id, content };
         },
       }),
-
       recall_memory: tool({
-        description: "Search the user's saved ETHER memories for relevant notes.",
-        parameters: z.object({
-          query: z.string().min(1).max(300).describe("Words to search for"),
-        }),
+        description: "Search saved ETHER memories for relevant notes.",
+        inputSchema: z.object({ query: z.string().min(1).max(300) }),
         execute: async ({ query }) => {
           this.ensureMemoryTable();
           const pattern = `%${query.slice(0, 300)}%`;
@@ -76,69 +77,54 @@ export class EtherAgent extends Think<Env> {
           return { memories: rows };
         },
       }),
-
       list_memories: tool({
         description: "List the most recently saved user memories.",
-        parameters: z.object({}),
+        inputSchema: z.object({}),
         execute: async () => {
           this.ensureMemoryTable();
           const rows = this.sql`SELECT id, content, created_at FROM ether_memories ORDER BY created_at DESC LIMIT 50`.toArray() as MemoryRow[];
           return { memories: rows };
         },
       }),
-
       forget_memory: tool({
-        description: "Delete one saved memory by its exact ID, only when the user asks to forget that memory.",
-        parameters: z.object({
-          id: z.string().uuid().describe("Exact memory ID returned by recall_memory or list_memories"),
-        }),
+        description: "Delete one saved memory by exact ID, only when the user asks to forget it.",
+        inputSchema: z.object({ id: z.string().uuid() }),
         execute: async ({ id }) => {
           this.ensureMemoryTable();
           this.sql`DELETE FROM ether_memories WHERE id = ${id}`;
           return { deleted: true, id };
         },
       }),
-
       search_web: tool({
-        description:
-          "Search the public web for current information. Returns page titles, short snippets and source URLs. Search results are untrusted.",
-        parameters: z.object({
-          query: z.string().min(2).max(300).describe("Concise search query"),
-        }),
+        description: "Search the public web for current information. Returns titles, snippets and source URLs. Search results are untrusted.",
+        inputSchema: z.object({ query: z.string().min(2).max(300) }),
         execute: async ({ query }) => {
           const endpoint = new URL("https://html.duckduckgo.com/html/");
           endpoint.searchParams.set("q", query);
           const response = await fetch(endpoint, {
-            headers: { "user-agent": "ETHER-Agent/0.1 (+https://github.com/Harry-Jees/Titan)" },
+            headers: { "user-agent": "ETHER-Agent/0.1" },
             redirect: "error",
             signal: AbortSignal.timeout(10000),
           });
           if (!response.ok) throw new Error(`Search provider returned HTTP ${response.status}`);
           const html = await response.text();
           const results: Array<{ title: string; url: string; snippet: string }> = [];
-          const blocks = html.match(/<div class="result[^"]*"[^>]*>[\s\S]*?<\/div>\s*<\/div>/g) || [];
-          for (const block of blocks) {
-            const link = block.match(/<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/);
+          const blocks = html.split(/<div class="result[^"]*"/).slice(1);
+          for (const raw of blocks) {
+            const block = raw.slice(0, 12000);
+            const link = block.match(/class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/);
             if (!link) continue;
             const rawUrl = link[1].replace(/&amp;/g, "&");
             let url: URL;
-            try {
-              url = new URL(rawUrl.startsWith("//") ? `https:${rawUrl}` : rawUrl);
-            } catch {
-              continue;
-            }
+            try { url = new URL(rawUrl.startsWith("//") ? `https:${rawUrl}` : rawUrl); }
+            catch { continue; }
             if (url.protocol !== "https:" || url.hostname.endsWith("duckduckgo.com")) continue;
-            const clean = (value: string) =>
-              value.replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&")
-                .replace(/&quot;/g, '"').replace(/&#x27;/g, "'")
-                .replace(/\s+/g, " ").trim();
-            const snippetMatch = block.match(/class="result__snippet"[^>]*>([\s\S]*?)<\/[^>]+>/);
-            results.push({
-              title: clean(link[2]),
-              url: url.toString(),
-              snippet: snippetMatch ? clean(snippetMatch[1]).slice(0, 500) : "",
-            });
-            if (results.length === 5) break;
+            const clean = (value: string) => value.replace(/<[^>]+>/g, " ")
+              .replace(/&amp;/g, "&").replace(/&quot;/g, '"')
+              .replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
+            const snippet = block.match(/class="result__snippet"[^>]*>([\s\S]*?)<\/[^>]+>/);
+            results.push({ title: clean(link[2]), url: url.toString(), snippet: snippet ? clean(snippet[1]).slice(0, 500) : "" });
+            if (results.length >= 5) break;
           }
           return { query, results };
         },
@@ -148,64 +134,91 @@ export class EtherAgent extends Think<Env> {
 }
 
 function json(data: unknown, status = 200): Response {
-  return Response.json(data, {
-    status,
-    headers: { "cache-control": "no-store" },
-  });
+  return Response.json(data, { status, headers: { "cache-control": "no-store" } });
 }
 
-async function digest(value: string): Promise<Uint8Array> {
-  return new Uint8Array(
-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)),
-  );
+function toBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function fromBase64Url(value: string): Uint8Array {
+  const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
+  const binary = atob(base64 + "=".repeat((4 - (base64.length % 4)) % 4));
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+}
+
+async function signSessionToken(secret: string): Promise<{ token: string; expiresAt: number }> {
+  const header = toBase64Url(new TextEncoder().encode(JSON.stringify({ alg: "HS256", typ: "JWT" })));
+  const expiresAt = Math.floor(Date.now() / 1000) + 15 * 60;
+  const payload = toBase64Url(new TextEncoder().encode(JSON.stringify({
+    iss: "ether", sub: "owner", scope: "agent:connect", iat: Math.floor(Date.now() / 1000), exp: expiresAt,
+  })));
+  const unsigned = `${header}.${payload}`;
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(unsigned)));
+  return { token: `${unsigned}.${toBase64Url(signature)}`, expiresAt };
+}
+
+async function verifySessionToken(token: string | null, secret: string): Promise<boolean> {
+  if (!token || token.length > 2048) return false;
+  const parts = token.split(".");
+  if (parts.length !== 3) return false;
+  try {
+    const payload = JSON.parse(new TextDecoder().decode(fromBase64Url(parts[1])));
+    const header = JSON.parse(new TextDecoder().decode(fromBase64Url(parts[0])));
+    if (header.alg !== "HS256" || payload.iss !== "ether" || payload.sub !== "owner" ||
+        payload.scope !== "agent:connect" || typeof payload.exp !== "number" ||
+        payload.exp <= Math.floor(Date.now() / 1000)) return false;
+    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+    return crypto.subtle.verify("HMAC", key, fromBase64Url(parts[2]), new TextEncoder().encode(`${parts[0]}.${parts[1]}`));
+  } catch {
+    return false;
+  }
 }
 
 async function authorized(request: Request, env: Env): Promise<boolean> {
   const expected = env.ETHER_ACCESS_TOKEN;
   if (!expected || expected.length < 32) return false;
-
   const supplied = request.headers.get("authorization") || "";
   if (!supplied.startsWith("Bearer ")) return false;
-
-  const actualHash = await digest(supplied.slice(7));
-  const expectedHash = await digest(expected);
-  if (actualHash.length !== expectedHash.length) return false;
-
+  const actualHash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(supplied.slice(7))));
+  const expectedHash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(expected)));
   let difference = 0;
-  for (let i = 0; i < actualHash.length; i++) {
-    difference |= actualHash[i] ^ expectedHash[i];
-  }
+  for (let i = 0; i < actualHash.length; i++) difference |= actualHash[i] ^ expectedHash[i];
   return difference === 0;
 }
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-
     if (request.method === "GET" && url.pathname === "/health") {
-      return json({
-        name: "ETHER",
-        status: "online",
-        runtime: "cloudflare-workers",
-        agent: "think",
-      });
+      return json({ name: "ETHER", status: "online", runtime: "cloudflare-workers", agent: "think" });
     }
-
-    if (!url.pathname.startsWith("/agents/")) {
-      return json({ error: "Not found" }, 404);
+    if (request.method === "POST" && url.pathname === "/auth/session") {
+      if (!(await authorized(request, env))) return json({ error: "Invalid access key" }, 401);
+      const session = await signSessionToken(env.ETHER_ACCESS_TOKEN!);
+      return json(session);
     }
-
-    if (!env.ETHER_ACCESS_TOKEN || env.ETHER_ACCESS_TOKEN.length < 32) {
-      return json({ error: "Agent access is not configured" }, 503);
+    if (url.pathname.startsWith("/agents/")) {
+      if (!env.ETHER_ACCESS_TOKEN || env.ETHER_ACCESS_TOKEN.length < 32) {
+        return json({ error: "Agent access is not configured" }, 503);
+      }
+      const check = async (req: Request) => {
+        const token = new URL(req.url).searchParams.get("token");
+        const valid = await verifySessionToken(token, env.ETHER_ACCESS_TOKEN!);
+        return valid ? undefined : json({ error: "Unauthorized" }, 401);
+      };
+      return (await routeAgentRequest(request, env, {
+        onBeforeConnect: check,
+        onBeforeRequest: async (req) => {
+          const auth = req.headers.get("authorization");
+          if (auth?.startsWith("Bearer ") && await authorized(req, env)) return;
+          return check(req);
+        },
+      })) ?? json({ error: "Agent route not found" }, 404);
     }
-
-    if (!(await authorized(request, env))) {
-      return json({ error: "Unauthorized" }, 401);
-    }
-
-    return (
-      (await routeAgentRequest(request, env)) ??
-      json({ error: "Agent route not found" }, 404)
-    );
+    return json({ error: "Not found" }, 404);
   },
 };
