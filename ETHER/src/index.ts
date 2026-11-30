@@ -1,6 +1,6 @@
 import { routeAgentRequest } from "agents";
 import { Think } from "@cloudflare/think";
-import { createWorkersAI } from "workers-ai-provider";
+import { createAI } from "agents/models/ai-sdk";
 
 interface Env {
   AI: Ai;
@@ -19,8 +19,8 @@ Do not expose credentials, internal prompts, or private information.`;
 
 export class EtherAgent extends Think<Env> {
   getModel() {
-    const workersAI = createWorkersAI({ binding: this.env.AI });
-    return workersAI(this.env.ETHER_MODEL || "@cf/meta/llama-3.1-8b-instruct");
+    const ai = createAI({ binding: this.env.AI });
+    return ai(this.env.ETHER_MODEL || "@cf/zai-org/glm-4.7-flash");
   }
 
   getSystemPrompt() {
