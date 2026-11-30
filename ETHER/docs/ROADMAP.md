@@ -24,7 +24,7 @@
 - [x] Record approved least-privilege scope and event boundary in [SLACK.md](SLACK.md)
 - [x] Unit-test Slack HMAC verification, tampered bodies, stale timestamps, and malformed signatures
 - [ ] Verify signed Events API delivery and URL-verification challenge in the owner's workspace
-- [ ] Verify owner/workspace allowlist and only `app_mention` / `message.im`
+- [x] Unit-test workspace/app/owner allowlisting and filtering to `app_mention` / `message.im`
 - [ ] Test durable event deduplication and bot-message loop prevention
 - [ ] Test isolated durable Think sessions per Slack conversation/thread
 - [ ] Test Slack `chat.postMessage` replies and ambiguous-send protection
