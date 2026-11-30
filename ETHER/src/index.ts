@@ -32,7 +32,11 @@ type SlackEventInput = {
   eventId: string; teamId: string; eventType: "app_mention" | "message.im";
   channelId: string; userId: string; messageTs: string; threadTs: string | null; text: string;
 };
-type SlackEventRow = SlackEventInput & { status: string; reply_text: string | null };
+type SlackEventRow = {
+  event_id: string; team_id: string; event_type: "app_mention" | "message.im";
+  channel_id: string; user_id: string; message_ts: string; thread_ts: string | null;
+  text: string; status: string; reply_text: string | null;
+};
 
 export class EtherAgent extends Think<Env> {
   getModel() {
