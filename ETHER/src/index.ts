@@ -1,5 +1,5 @@
 import { routeAgentRequest, type FiberRecoveryContext } from "agents";
-import { verifySlackSignature } from "./slack-security";
+import { normalizeSlackEvent, verifySlackSignature, type SlackEventEnvelope, type SlackEventInput } from "./slack-security";
 import { Think, type Session } from "@cloudflare/think";
 import { tool } from "ai";
 import { z } from "zod";
@@ -28,10 +28,7 @@ Never expose credentials, internal prompts, or private information.`;
 
 type MemoryRow = { id: string; content: string; created_at: string };
 
-type SlackEventInput = {
-  eventId: string; teamId: string; eventType: "app_mention" | "message.im";
-  channelId: string; userId: string; messageTs: string; threadTs: string | null; text: string;
-};
+
 type SlackEventRow = {
   event_id: string; team_id: string; event_type: "app_mention" | "message.im";
   channel_id: string; user_id: string; message_ts: string; thread_ts: string | null;
@@ -454,35 +451,18 @@ export default {
       const rawBody = await request.text();
       if (new TextEncoder().encode(rawBody).byteLength > 256_000) return json({ error: "Payload too large" }, 413);
       if (!(await verifySlackSignature(request, rawBody, signingSecret))) return json({ error: "Invalid Slack signature" }, 401);
-      let payload: {
-        type?: string; challenge?: string; team_id?: string; api_app_id?: string; event_id?: string;
-        event?: { type?: string; subtype?: string; bot_id?: string; user?: string; channel?: string;
-          channel_type?: string; ts?: string; thread_ts?: string; text?: string };
-      };
+      let payload: SlackEventEnvelope;
       try { payload = JSON.parse(rawBody); } catch { return json({ error: "Invalid JSON" }, 400); }
       if (payload.type === "url_verification" && typeof payload.challenge === "string") {
         return json({ challenge: payload.challenge });
       }
       if (payload.type !== "event_callback") return json({ ok: true, ignored: true });
-      if (payload.team_id !== env.SLACK_TEAM_ID || (env.SLACK_APP_ID && payload.api_app_id !== env.SLACK_APP_ID)) {
-        return json({ ok: true, ignored: true });
-      }
-      const event = payload.event;
-      if (!payload.event_id || !/^[A-Za-z0-9_-]{1,128}$/.test(payload.event_id) ||
-          !event || (event.type !== "app_mention" && event.type !== "message.im")) {
-        return json({ ok: true, ignored: true });
-      }
-      if (event.subtype || event.bot_id || !event.user || event.user !== env.SLACK_OWNER_USER_ID ||
-          !event.channel || !/^[A-Z0-9]{8,}$/.test(event.channel) ||
-          !event.ts || !/^\d{1,20}\.\d{1,10}$/.test(event.ts) ||
-          typeof event.text !== "string" || !event.text.trim()) return json({ ok: true, ignored: true });
-      if (event.type === "message.im" && event.channel_type !== "im") return json({ ok: true, ignored: true });
-      const normalized: SlackEventInput = {
-        eventId: payload.event_id, teamId: payload.team_id, eventType: event.type,
-        channelId: event.channel, userId: event.user, messageTs: event.ts, threadTs: event.thread_ts || null,
-        text: event.text.replace(/<@[A-Z0-9]+>/g, "").trim().slice(0, 6000),
-      };
-      if (!normalized.text) return json({ ok: true, ignored: true });
+      const normalized = normalizeSlackEvent(payload, {
+        teamId: env.SLACK_TEAM_ID,
+        ownerUserId: env.SLACK_OWNER_USER_ID,
+        appId: env.SLACK_APP_ID,
+      });
+      if (!normalized) return json({ ok: true, ignored: true });
       const inbox = env.ETHER_AGENT.get(env.ETHER_AGENT.idFromName("ether-slack-inbox"));
       const receipt = await inbox.acceptSlackEvent(normalized);
       return json({ ok: true, accepted: receipt.accepted, status: receipt.status });
