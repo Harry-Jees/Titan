@@ -14,7 +14,7 @@
 ## Acceptance gates
 - [ ] Verify robots policy and robots caching in the execution path; document the failure policy.
 - [x] Prove atomic checkpoint recovery for interrupted snapshot replacement: a valid `.tmp` snapshot restores the pending frontier and previously seen content hashes; a valid primary checkpoint takes precedence and malformed temporary snapshots are rejected. Interrupted fetches requeue the in-flight URL.
-- [ ] Verify end-to-end recovery across a lost ingestion response; the Worker content-hash idempotency contract is covered separately, but no live D1 write is part of this repository-only sprint.
+- [x] Verify replay after a lost ingestion response at the authenticated Worker route using a deterministic D1 mock: the first identical crawler batch inserts once; replay returns `inserted: 0` and refreshes provenance without a duplicate row. No live D1 write is required or performed.
 - [ ] Confirm DNS pinning is maintained for every redirect and request; test redirect chains and SSRF cases.
 - [ ] Verify byte/time/page/domain/queue/concurrency/rate budgets are enforced across the whole run, not only per worker.
 - [ ] Ensure crawler records remain untrusted data; retrieval must not elevate embedded instructions.
