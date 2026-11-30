@@ -5,7 +5,7 @@ import { useAgent } from "agents/react";
 import { useAgentChat } from "@cloudflare/think/react";
 import "./styles.css";
 
-function AccessGate({ onConnect }: { onConnect: (token: string) => void }) {
+function AccessGate({ onConnect }: { onConnect: (accessKey: string) => void }) {
   const [key, setKey] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -20,8 +20,7 @@ function AccessGate({ onConnect }: { onConnect: (token: string) => void }) {
         headers: { Authorization: `Bearer ${key}` },
       });
       if (!response.ok) throw new Error("Access key was not accepted.");
-      const result = await response.json() as { token: string };
-      onConnect(result.token);
+      onConnect(key);
       setKey("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not connect.");
@@ -42,11 +41,11 @@ function AccessGate({ onConnect }: { onConnect: (token: string) => void }) {
       {error && <p className="error">{error}</p>}
       <button disabled={busy || !key.trim()}>{busy ? "Connecting…" : "Establish connection"} <span>↗</span></button>
     </form>
-    <p className="fine">Your key is exchanged for a short-lived session token and is not stored in this browser.</p>
+    <p className="fine">Your key stays in memory only and is exchanged for short-lived session tokens when needed.</p>
   </main>;
 }
 
-function Chat({ token, onDisconnect }: { token: string; onDisconnect: () => void }) {
+function Chat({ accessKey, onDisconnect }: { accessKey: string; onDisconnect: () => void }) {
   const sessionName = useMemo(() => {
     let id = sessionStorage.getItem("ether-session");
     if (!id) {
@@ -55,7 +54,15 @@ function Chat({ token, onDisconnect }: { token: string; onDisconnect: () => void
     }
     return id;
   }, []);
-  const query = useCallback(async () => ({ token }), [token]);
+  const query = useCallback(async () => {
+    const response = await fetch("/auth/session", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessKey}` },
+    });
+    if (!response.ok) throw new Error("Could not renew the ETHER session.");
+    const result = await response.json() as { token: string };
+    return { token: result.token };
+  }, [accessKey]);
   const agent = useAgent({ agent: "EtherAgent", name: sessionName, query });
   const { messages, sendMessage, status, error } = useAgentChat({ agent });
   const [input, setInput] = useState("");
@@ -119,9 +126,9 @@ function Chat({ token, onDisconnect }: { token: string; onDisconnect: () => void
 }
 
 function App() {
-  const [token, setToken] = useState("");
-  return token ? <Chat token={token} onDisconnect={() => setToken("")} /> :
-    <AccessGate onConnect={setToken} />;
+  const [accessKey, setAccessKey] = useState("");
+  return accessKey ? <Chat accessKey={accessKey} onDisconnect={() => setAccessKey("")} /> :
+    <AccessGate onConnect={setAccessKey} />;
 }
 
 createRoot(document.getElementById("root")!).render(<App />);
