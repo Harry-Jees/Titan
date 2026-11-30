@@ -213,6 +213,7 @@ export class EtherAgent extends Think<Env> {
 
   async acceptSlackEvent(event: SlackEventInput) {
     this.ensureSlackEventTable();
+    this.ensureSlackRetryColumns();
     const retentionCutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     await this.deleteFibers({
       status: ["completed", "error", "aborted"],
@@ -240,6 +241,7 @@ export class EtherAgent extends Think<Env> {
   }
   private async processSlackEvent(eventId: string) {
     this.ensureSlackEventTable();
+    this.ensureSlackRetryColumns();
     const rows = this.sql`SELECT event_id, team_id, event_type, channel_id, user_id,
       message_ts, thread_ts, text, status, reply_text FROM ether_slack_events
       WHERE event_id = ${eventId} LIMIT 1` as SlackEventRow[];
