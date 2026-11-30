@@ -12,10 +12,12 @@
 - Secrets belong in Wrangler secrets or local `.dev.vars`; never commit real values.
 - Tool audit records capture tool name, status, and timestamps without arguments or private content.
 - Owner-controlled emergency STOP is stored in a dedicated Durable Object instance and checked before each tool executes.
+- Approval requests and owner decisions are stored in Durable Object SQLite with a 24-hour expiry; only the authenticated owner can approve or reject them.
+- Approval records are consent metadata only. No external action is executed by approving a request until a separately reviewed action handler is implemented.
 - Deployments remain manual.
 
 ## Not yet implemented
-This is a single-owner access layer, not a full identity platform. Before real personal use, ETHER needs per-device identity, key rotation/revocation, rate limits, approval records, and broader security tests.
+This is a single-owner access layer, not a full identity platform. Before real personal use, ETHER needs per-device identity, key rotation/revocation, rate limits, key rotation/revocation, and broader security tests.
 
 No shell, arbitrary browser, email, payment, or account-control capability is enabled in this milestone.
 
@@ -39,3 +41,8 @@ Slack is not configured until the required secrets and owner/workspace IDs are s
 ## Think capability allowlist
 
 Think's default workspace tools are not exposed to the model. ETHER sets a per-turn allowlist containing only its explicit audited tools and the two memory-context tools. MCP tools are disabled, no skills are loaded, and the optional shell-script runtime is replaced with a fail-closed stub at build time. This prevents accidental exposure of workspace file read/write/delete tools or shell execution through Think defaults.
+
+
+## Durable approval queue
+
+ETHER can create approval requests with a bounded action label and summary. Requests are stored in the control-plane Durable Object, expire after 24 hours, and can be approved or rejected only through authenticated owner endpoints. Decisions are one-way and recorded with a timestamp. The UI displays pending requests and requires an explicit owner click. Approval does not execute an action or grant an integration permission; action handlers must independently enforce and consume an unexpired approval before any consequential operation is added.
