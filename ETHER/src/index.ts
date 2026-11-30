@@ -116,8 +116,11 @@ export class EtherAgent extends Think<Env> {
             if (!link) continue;
             const rawUrl = link[1].replace(/&amp;/g, "&");
             let url: URL;
-            try { url = new URL(rawUrl.startsWith("//") ? `https:${rawUrl}` : rawUrl); }
-            catch { continue; }
+            try {
+              url = new URL(rawUrl.startsWith("//") ? `https:${rawUrl}` : rawUrl);
+              const destination = url.searchParams.get("uddg");
+              if (destination) url = new URL(destination);
+            } catch { continue; }
             if (url.protocol !== "https:" || url.hostname.endsWith("duckduckgo.com")) continue;
             const clean = (value: string) => value.replace(/<[^>]+>/g, " ")
               .replace(/&amp;/g, "&").replace(/&quot;/g, '"')
