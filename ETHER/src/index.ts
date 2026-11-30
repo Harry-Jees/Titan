@@ -1,6 +1,6 @@
 import { routeAgentRequest, type FiberRecoveryContext } from "agents";
 import { normalizeSlackEvent, verifySlackSignature, type SlackEventEnvelope, type SlackEventInput } from "./slack-security";
-import { normalizeApprovalRequest } from "./approval-security";
+import { canResolveApproval, normalizeApprovalRequest } from "./approval-security";
 import { slackRetryDelaySeconds } from "./slack-retry";
 import { Think, type Session } from "@cloudflare/think";
 import { tool } from "ai";
@@ -143,11 +143,20 @@ export class EtherAgent extends Think<Env> {
   async resolveApproval(id: string, decision: "approved" | "rejected") {
     this.ensureApprovalTable();
     const now = Date.now();
-    this.sql`UPDATE ether_approvals SET status = 'expired'
-      WHERE id = ${id} AND status = 'pending' AND expires_at <= ${now}`;
+    const existing = this.sql`SELECT status, expires_at FROM ether_approvals WHERE id = ${id} LIMIT 1`
+      as Array<{ status: string; expires_at: number }>;
+    if (!existing[0]) return { id, status: "not_found", changed: false };
+    if (!canResolveApproval(existing[0].status, existing[0].expires_at, now)) {
+      this.sql`UPDATE ether_approvals SET status = 'expired'
+        WHERE id = ${id} AND status = 'pending' AND expires_at <= ${now}`;
+      const current = this.sql`SELECT status FROM ether_approvals WHERE id = ${id} LIMIT 1`
+        as Array<{ status: string }>;
+      return { id, status: current[0]?.status || "not_found", changed: false };
+    }
     const updated = this.sql`UPDATE ether_approvals SET status = ${decision}, decided_at = ${now}
       WHERE id = ${id} AND status = 'pending' AND expires_at > ${now} RETURNING id`;
-    const rows = this.sql`SELECT id, status FROM ether_approvals WHERE id = ${id} LIMIT 1` as Array<{ id: string; status: string }>;
+    const rows = this.sql`SELECT id, status FROM ether_approvals WHERE id = ${id} LIMIT 1`
+      as Array<{ id: string; status: string }>;
     return { id, status: rows[0]?.status || "not_found", changed: updated.length > 0 };
   }
 
