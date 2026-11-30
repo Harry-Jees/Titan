@@ -13,7 +13,7 @@ on:
         default: "600"
         type: string
       run_mode:
-        description: "Pause this scheduled/manual cycle without crawling or indexing"
+        description: "Choose whether this manual research cycle runs, pauses or stops"
         required: false
         default: "run"
         type: choice
