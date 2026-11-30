@@ -66,12 +66,31 @@ function Chat({ accessKey, onDisconnect }: { accessKey: string; onDisconnect: ()
   const agent = useAgent({ agent: "EtherAgent", name: sessionName, query });
   const { messages, sendMessage, status, error } = useAgentChat({ agent });
   const [input, setInput] = useState("");
+  const [stopped, setStopped] = useState(false);
+  const [controlBusy, setControlBusy] = useState(false);
   const busy = status === "submitted" || status === "streaming";
+
+  async function toggleStop() {
+    setControlBusy(true);
+    try {
+      const response = await fetch(stopped ? "/control/resume" : "/control/stop", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${accessKey}` },
+      });
+      if (!response.ok) throw new Error("Could not update ETHER safety control.");
+      const result = await response.json() as { stopped: boolean };
+      setStopped(result.stopped);
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setControlBusy(false);
+    }
+  }
 
   function submit(event: FormEvent) {
     event.preventDefault();
     const text = input.trim();
-    if (!text || busy) return;
+    if (!text || busy || stopped) return;
     sendMessage({ text });
     setInput("");
   }
@@ -85,9 +104,15 @@ function Chat({ accessKey, onDisconnect }: { accessKey: string; onDisconnect: ()
     <section className="workspace">
       <header className="topbar">
         <div><span className="eyebrow">ETHER / CORE</span><div className="top-title">Personal intelligence</div></div>
-        <div className="connection"><i /> {status === "ready" ? "CONNECTED" : status.toUpperCase()}</div>
+        <div className="top-actions">
+          <button className={`stop-control ${stopped ? "is-stopped" : ""}`} onClick={toggleStop} disabled={controlBusy}>
+            {controlBusy ? "UPDATING…" : stopped ? "RESUME ETHER" : "EMERGENCY STOP"}
+          </button>
+          <div className="connection"><i /> {status === "ready" ? "CONNECTED" : status.toUpperCase()}</div>
+        </div>
       </header>
       <div className="chat-area">
+        {stopped && <div className="stop-banner">EMERGENCY STOP ACTIVE · TOOL EXECUTION DISABLED</div>}
         {messages.length === 0 ? <div className="welcome">
           <div className="orb"><div className="orb-core" /></div>
           <p className="eyebrow">YOUR PERSONAL AGENT</p>
@@ -117,7 +142,7 @@ function Chat({ accessKey, onDisconnect }: { accessKey: string; onDisconnect: ()
           placeholder="Ask ETHER anything…" rows={1} />
         <div className="composer-footer">
           <span>SHIFT + ENTER FOR NEW LINE</span>
-          <button type="submit" disabled={!input.trim() || busy} aria-label="Send message">↑</button>
+          <button type="submit" disabled={!input.trim() || busy || stopped} aria-label="Send message">↑</button>
         </div>
       </form>
       <footer className="foot"><span>ETHER / PRIVATE INSTANCE</span><button onClick={onDisconnect}>DISCONNECT</button></footer>
