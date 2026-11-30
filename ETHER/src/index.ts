@@ -50,6 +50,8 @@ export class EtherAgent extends Think<Env> {
         "forget_memory",
         "recent_activity",
         "slack_activity",
+        "request_approval",
+        "list_approvals",
         "search_web",
         "set_context",
         "search_context",
@@ -100,6 +102,42 @@ export class EtherAgent extends Think<Env> {
     this.ensureControlTable();
     const rows = this.sql`SELECT stopped FROM ether_control WHERE id = 'global' LIMIT 1` as Array<{ stopped: number }>;
     return { stopped: rows[0]?.stopped === 1 };
+  }
+
+  private ensureApprovalTable() {
+    this.sql`CREATE TABLE IF NOT EXISTS ether_approvals (
+      id TEXT PRIMARY KEY, action TEXT NOT NULL, summary TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL, decided_at INTEGER, decision_note TEXT
+    )`;
+  }
+
+  async createApproval(action: string, summary: string) {
+    this.ensureApprovalTable();
+    const id = crypto.randomUUID();
+    const now = Date.now();
+    this.sql`INSERT INTO ether_approvals (id, action, summary, status, created_at, expires_at)
+      VALUES (${id}, ${action}, ${summary}, 'pending', ${now}, ${now + 24 * 60 * 60 * 1000})`;
+    return { id, action, summary, status: "pending", expiresAt: now + 24 * 60 * 60 * 1000 };
+  }
+
+  async listApprovals() {
+    this.ensureApprovalTable();
+    const now = Date.now();
+    this.sql`UPDATE ether_approvals SET status = 'expired'
+      WHERE status = 'pending' AND expires_at <= ${now}`;
+    const approvals = this.sql`SELECT id, action, summary, status, created_at, expires_at, decided_at, decision_note
+      FROM ether_approvals ORDER BY created_at DESC LIMIT 30`;
+    return { approvals };
+  }
+
+  async resolveApproval(id: string, decision: "approved" | "rejected") {
+    this.ensureApprovalTable();
+    const now = Date.now();
+    this.sql`UPDATE ether_approvals SET status = ${decision}, decided_at = ${now}
+      WHERE id = ${id} AND status = 'pending' AND expires_at > ${now}`;
+    const rows = this.sql`SELECT id, status FROM ether_approvals WHERE id = ${id} LIMIT 1` as Array<{ id: string; status: string }>;
+    return { id, status: rows[0]?.status || "not_found", changed: rows[0]?.status === decision };
   }
 
   private ensureSlackEventTable() {
@@ -319,6 +357,22 @@ export class EtherAgent extends Think<Env> {
           return { activity: this.sql`SELECT tool, status, created_at, completed_at FROM ether_tool_audit ORDER BY created_at DESC LIMIT 30` };
         },
       }),
+      request_approval: tool({
+        description: "Create a durable approval request for a consequential action. This records a request only; it never performs the action. Use a concise action label and explain exactly what would happen.",
+        inputSchema: z.object({ action: z.string().min(2).max(80), summary: z.string().min(5).max(500) }),
+        execute: async ({ action, summary }) => {
+          const control = this.env.ETHER_AGENT.get(this.env.ETHER_AGENT.idFromName("ether-control-plane"));
+          return await control.createApproval(action, summary);
+        },
+      }),
+      list_approvals: tool({
+        description: "List durable approval requests and their current decisions. This does not execute any action.",
+        inputSchema: z.object({}),
+        execute: async () => {
+          const control = this.env.ETHER_AGENT.get(this.env.ETHER_AGENT.idFromName("ether-control-plane"));
+          return await control.listApprovals();
+        },
+      }),
       slack_activity: tool({
         description: "Show recent Slack event delivery statuses without exposing message text or private content.",
         inputSchema: z.object({}),
@@ -492,6 +546,18 @@ export default {
       const inbox = env.ETHER_AGENT.get(env.ETHER_AGENT.idFromName("ether-slack-inbox"));
       const receipt = await inbox.acceptSlackEvent(normalized);
       return json({ ok: true, accepted: receipt.accepted, status: receipt.status });
+    }
+    if (url.pathname === "/approvals" && request.method === "GET") {
+      if (!(await authorized(request, env))) return json({ error: "Invalid access key" }, 401);
+      const control = env.ETHER_AGENT.get(env.ETHER_AGENT.idFromName("ether-control-plane"));
+      return json(await control.listApprovals());
+    }
+    const approvalMatch = url.pathname.match(/^\\/approvals\\/([0-9a-f-]{36})\\/(approve|reject)$/);
+    if (request.method === "POST" && approvalMatch) {
+      if (!(await authorized(request, env))) return json({ error: "Invalid access key" }, 401);
+      const control = env.ETHER_AGENT.get(env.ETHER_AGENT.idFromName("ether-control-plane"));
+      const result = await control.resolveApproval(approvalMatch[1], approvalMatch[2] === "approve" ? "approved" : "rejected");
+      return json(result, result.status === "not_found" ? 404 : 200);
     }
     if (request.method === "POST" && ["/control/stop", "/control/resume", "/control/status"].includes(url.pathname)) {
       if (!(await authorized(request, env))) return json({ error: "Invalid access key" }, 401);
