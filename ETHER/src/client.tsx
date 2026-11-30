@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
+import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { useAgent } from "agents/react";
 import { useAgentChat } from "@cloudflare/think/react";
@@ -9,7 +10,7 @@ function AccessGate({ onConnect }: { onConnect: (token: string) => void }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  async function connect(event: React.FormEvent) {
+  async function connect(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
     setError("");
@@ -60,7 +61,7 @@ function Chat({ token, onDisconnect }: { token: string; onDisconnect: () => void
   const [input, setInput] = useState("");
   const busy = status === "submitted" || status === "streaming";
 
-  function submit(event: React.FormEvent) {
+  function submit(event: FormEvent) {
     event.preventDefault();
     const text = input.trim();
     if (!text || busy) return;
@@ -105,7 +106,7 @@ function Chat({ token, onDisconnect }: { token: string; onDisconnect: () => void
       </div>
       <form className="composer" onSubmit={submit}>
         <textarea value={input} onChange={e => setInput(e.target.value)}
-          onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(e as unknown as React.FormEvent); } }}
+          onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(e as unknown as FormEvent); } }}
           placeholder="Ask ETHER anything…" rows={1} />
         <div className="composer-footer">
           <span>SHIFT + ENTER FOR NEW LINE</span>
