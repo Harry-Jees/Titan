@@ -552,7 +552,7 @@ export default {
       const control = env.ETHER_AGENT.get(env.ETHER_AGENT.idFromName("ether-control-plane"));
       return json(await control.listApprovals());
     }
-    const approvalMatch = url.pathname.match(/^\\/approvals\\/([0-9a-f-]{36})\\/(approve|reject)$/);
+    const approvalMatch = url.pathname.match(/^\/approvals\/([0-9a-f-]{36})\/(approve|reject)$/);
     if (request.method === "POST" && approvalMatch) {
       if (!(await authorized(request, env))) return json({ error: "Invalid access key" }, 401);
       const control = env.ETHER_AGENT.get(env.ETHER_AGENT.idFromName("ether-control-plane"));
