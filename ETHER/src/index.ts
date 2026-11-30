@@ -49,6 +49,7 @@ export class EtherAgent extends Think<Env> {
         "list_memories",
         "forget_memory",
         "recent_activity",
+        "slack_activity",
         "search_web",
         "set_context",
         "search_context",
@@ -110,6 +111,15 @@ export class EtherAgent extends Think<Env> {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     )`;
   }
+  async listSlackActivity() {
+    this.ensureSlackEventTable();
+    const events = this.sql`SELECT event_id, event_type, status, created_at, updated_at
+      FROM ether_slack_events ORDER BY created_at DESC LIMIT 20` as Array<{
+        event_id: string; event_type: string; status: string; created_at: string; updated_at: string;
+      }>;
+    return { events };
+  }
+
   async acceptSlackEvent(event: SlackEventInput) {
     this.ensureSlackEventTable();
     const retentionCutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
@@ -307,6 +317,14 @@ export class EtherAgent extends Think<Env> {
         execute: async () => {
           this.ensureAuditTable();
           return { activity: this.sql`SELECT tool, status, created_at, completed_at FROM ether_tool_audit ORDER BY created_at DESC LIMIT 30` };
+        },
+      }),
+      slack_activity: tool({
+        description: "Show recent Slack event delivery statuses without exposing message text or private content.",
+        inputSchema: z.object({}),
+        execute: async () => {
+          const inbox = this.env.ETHER_AGENT.get(this.env.ETHER_AGENT.idFromName("ether-slack-inbox"));
+          return await inbox.listSlackActivity();
         },
       }),
       search_web: tool({
