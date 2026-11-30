@@ -7,6 +7,7 @@ The output uses the existing JSONL format consumed by push_knowledge.py.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -249,6 +250,8 @@ def main() -> int:
                         "category": source["category"],
                         "source_id": source["id"],
                         "published": record.get("published", ""),
+                        "fetched_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "content_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
                     }
                     output.write(json.dumps(item, ensure_ascii=False) + "\n")
                     source_count += 1

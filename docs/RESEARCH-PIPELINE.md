@@ -24,9 +24,20 @@ fetching remains disabled.
   If-None-Match / If-Modified-Since when a source supplies ETag or Last-Modified;
   HTTP 304 refreshes the checkpoint without creating a duplicate knowledge chunk.
 - **Indexing:** new text is split into bounded chunks and sent in batches of at
-  most 25 to the authenticated Titan `POST /knowledge` endpoint. Titan's
-  existing BGE-M3 + lexical RAG path makes indexed material retrievable during
-  normal chat.
+  most 25 to the authenticated Titan `POST /knowledge` endpoint. Each chunk
+  carries its canonical source URL, source identity when available, fetch time,
+  source SHA-256, deterministic chunk SHA-256, and zero-based chunk position.
+  The Worker verifies supplied chunk hashes and bounds source IDs and chunk
+  coordinates before writing to D1.
+- **Provenance storage:** `knowledge_units` retains `fetched_at`,
+  `updated_at`, `source_id`, `source_hash`, `content_hash`,
+  `chunk_index` and `chunk_count`. The original `created_at` timestamp
+  remains the first-ingestion time. Duplicate chunks refresh their last-seen
+  provenance without being counted as new inserts.
+- **Retrieval traceability:** RAG context includes source identity, fetch time
+  and chunk position when present. Chat source records also expose source and
+  chunk hashes plus indexed/update time, while the actual source URL remains
+  the citation target.
 - **No model training required:** new knowledge is indexed as evidence-backed
   retrieval context. It does not alter model weights.
 

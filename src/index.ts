@@ -302,14 +302,47 @@ export default {
 
       if(url.pathname==="/knowledge" && !isAdmin(request,env))return json({error:"Unauthorized"},401);
       if(request.method==="POST" && url.pathname==="/knowledge"){
-        const body=await readJson(request) as {chunks?:{source_url?:string;title?:string;content?:string;content_hash?:string}[]};
+        const body=await readJson(request) as {chunks?:unknown[]};
         if(!Array.isArray(body.chunks)||body.chunks.length<1||body.chunks.length>25)return json({error:"chunks must contain 1–25 items per request"},400);
         let valid=0,inserted=0;
-        for(const chunk of body.chunks){
-          const source=String(chunk.source_url||""), text=String(chunk.content||"").trim();
-          if(!isPublicSourceUrl(source)||!text||text.length>5000)continue;
+        for(const rawChunk of body.chunks){
+          if(!isRecord(rawChunk))continue;
+          const chunk=rawChunk;
+          const source=typeof chunk.source_url==="string"?chunk.source_url:"";
+          const content=typeof chunk.content==="string"?chunk.content.trim():"";
+          if(!isPublicSourceUrl(source)||source.length>2048||!content||content.length>5000)continue;
+          const kind=chunk.kind===undefined?"import":String(chunk.kind);
+          if(!["import","web-crawl","osint"].includes(kind))continue;
+          const suppliedContentHash=typeof chunk.content_hash==="string"?chunk.content_hash.trim().toLowerCase():"";
+          const expectedContentHash=await digest(source+"\n"+kind+"\n"+content);
+          if(suppliedContentHash&&(!/^[a-f0-9]{64}$/.test(suppliedContentHash)||suppliedContentHash!==expectedContentHash))continue;
+          const sourceHash=typeof chunk.source_hash==="string"?chunk.source_hash.trim().toLowerCase():"";
+          if(sourceHash&&!/^[a-f0-9]{64}$/.test(sourceHash))continue;
+          const sourceId=typeof chunk.source_id==="string"?chunk.source_id.trim():"";
+          if(sourceId&&!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(sourceId))continue;
+          if(kind==="osint"&&!sourceId)continue;
+          if(kind!=="import"&&(!suppliedContentHash||!sourceHash||chunk.fetched_at===undefined))continue;
+          let fetchedAt=new Date().toISOString();
+          if(chunk.fetched_at!==undefined){
+            if(typeof chunk.fetched_at!=="string")continue;
+            const fetchedTimestamp=Date.parse(chunk.fetched_at);
+            if(!Number.isFinite(fetchedTimestamp)||fetchedTimestamp>Date.now()+300000)continue;
+            fetchedAt=new Date(fetchedTimestamp).toISOString();
+          }
+          const hasChunkIndex=chunk.chunk_index!==undefined;
+          const hasChunkCount=chunk.chunk_count!==undefined;
+          if(kind!=="import"&&(!hasChunkIndex||!hasChunkCount))continue;
+          const chunkIndex=hasChunkIndex?chunk.chunk_index:0;
+          const chunkCount=hasChunkCount?chunk.chunk_count:1;
+          if(!Number.isSafeInteger(chunkIndex)||Number(chunkIndex)<0||
+             !Number.isSafeInteger(chunkCount)||Number(chunkCount)<1||Number(chunkCount)>1000||
+             Number(chunkIndex)>=Number(chunkCount))continue;
           valid++;
-          if(await indexKnowledgeChunk(env,{sourceUrl:source,title:String(chunk.title||"").slice(0,300),content:text,kind:"import"}))inserted++;
+          if(await indexKnowledgeChunk(env,{
+            sourceUrl:source,title:typeof chunk.title==="string"?chunk.title.slice(0,300):"",
+            content,kind,sourceHash,sourceId,fetchedAt,
+            chunkIndex:Number(chunkIndex),chunkCount:Number(chunkCount)
+          }))inserted++;
         }
         return json({accepted:body.chunks.length,valid,inserted},201);
       }

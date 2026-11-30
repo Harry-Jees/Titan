@@ -1,3 +1,4 @@
+import hashlib
 import json
 import tempfile
 import unittest
@@ -28,6 +29,45 @@ class KnowledgePushTests(unittest.TestCase):
         self.assertEqual(chunks[0]["source_url"], page["url"])
         self.assertLessEqual(len(chunks[0]["content"]), 5000)
 
+
+    def test_read_chunks_preserves_source_hash_fetch_time_and_chunk_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cycle.jsonl"
+            page = {
+                "url": "https://docs.example.org/guide",
+                "title": "Guide",
+                "text": "Alpha evidence paragraph. " * 80,
+                "content_sha256": "a" * 64,
+                "crawled_at": "2026-11-25T17:00:00Z",
+            }
+            osint = {
+                "url": "https://feeds.example.org/advisory/1",
+                "title": "Advisory",
+                "text": "Public advisory evidence. " * 40,
+                "source_id": "cisa-alerts",
+                "content_sha256": "b" * 64,
+                "fetched_at": "2026-11-25T17:01:00Z",
+            }
+            path.write_text("\n".join(json.dumps(item) for item in (page, osint)), encoding="utf-8")
+            chunks = read_chunks(path)
+
+        web_chunks = [chunk for chunk in chunks if chunk["kind"] == "web-crawl"]
+        osint_chunks = [chunk for chunk in chunks if chunk["kind"] == "osint"]
+        self.assertGreater(len(web_chunks), 1)
+        self.assertTrue(all(chunk["source_hash"] == "a" * 64 for chunk in web_chunks))
+        self.assertTrue(all(chunk["fetched_at"] == "2026-11-25T17:00:00Z" for chunk in web_chunks))
+        self.assertEqual([int(chunk["chunk_index"]) for chunk in web_chunks], list(range(len(web_chunks))))
+        self.assertTrue(all(int(chunk["chunk_count"]) == len(web_chunks) for chunk in web_chunks))
+        expected_hash = hashlib.sha256(
+            (page["url"] + "\nweb-crawl\n" + web_chunks[0]["content"]).encode("utf-8")
+        ).hexdigest()
+        self.assertEqual(web_chunks[0]["content_hash"], expected_hash)
+
+        self.assertTrue(osint_chunks)
+        self.assertTrue(all(chunk["source_id"] == "cisa-alerts" for chunk in osint_chunks))
+        self.assertTrue(all(chunk["kind"] == "osint" for chunk in osint_chunks))
+        self.assertTrue(all(chunk["source_hash"] == "b" * 64 for chunk in osint_chunks))
+        self.assertTrue(all(chunk["fetched_at"] == "2026-11-25T17:01:00Z" for chunk in osint_chunks))
 
     def test_batches_stay_below_worker_json_body_limit(self):
         chunks = [{"source_url": "https://docs.example.org/" + ("x" * 100),
