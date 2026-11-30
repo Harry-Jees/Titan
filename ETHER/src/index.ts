@@ -126,6 +126,8 @@ export class EtherAgent extends Think<Env> {
     const now = Date.now();
     this.sql`UPDATE ether_approvals SET status = 'expired'
       WHERE status = 'pending' AND expires_at <= ${now}`;
+    this.sql`DELETE FROM ether_approvals WHERE status IN ('approved', 'rejected', 'expired')
+      AND COALESCE(decided_at, expires_at) < ${now - 90 * 24 * 60 * 60 * 1000}`;
     const approvals = this.sql`SELECT id, action, summary, status, created_at, expires_at, decided_at, decision_note
       FROM ether_approvals ORDER BY created_at DESC LIMIT 30`;
     return { approvals };
@@ -134,10 +136,12 @@ export class EtherAgent extends Think<Env> {
   async resolveApproval(id: string, decision: "approved" | "rejected") {
     this.ensureApprovalTable();
     const now = Date.now();
-    this.sql`UPDATE ether_approvals SET status = ${decision}, decided_at = ${now}
-      WHERE id = ${id} AND status = 'pending' AND expires_at > ${now}`;
+    this.sql`UPDATE ether_approvals SET status = 'expired'
+      WHERE id = ${id} AND status = 'pending' AND expires_at <= ${now}`;
+    const updated = this.sql`UPDATE ether_approvals SET status = ${decision}, decided_at = ${now}
+      WHERE id = ${id} AND status = 'pending' AND expires_at > ${now} RETURNING id`;
     const rows = this.sql`SELECT id, status FROM ether_approvals WHERE id = ${id} LIMIT 1` as Array<{ id: string; status: string }>;
-    return { id, status: rows[0]?.status || "not_found", changed: rows[0]?.status === decision };
+    return { id, status: rows[0]?.status || "not_found", changed: updated.length > 0 };
   }
 
   private ensureSlackEventTable() {
