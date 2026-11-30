@@ -68,7 +68,32 @@ function Chat({ accessKey, onDisconnect }: { accessKey: string; onDisconnect: ()
   const [input, setInput] = useState("");
   const [stopped, setStopped] = useState(false);
   const [controlBusy, setControlBusy] = useState(false);
+  const [approvals, setApprovals] = useState<Array<{ id: string; action: string; summary: string; status: string; created_at: number; expires_at: number }>>([]);
+  const [approvalBusy, setApprovalBusy] = useState<string | null>(null);
   const busy = status === "submitted" || status === "streaming";
+
+  const refreshApprovals = useCallback(async () => {
+    const response = await fetch("/approvals", { headers: { Authorization: `Bearer ${accessKey}` } });
+    if (!response.ok) throw new Error("Could not load approval requests.");
+    const result = await response.json() as { approvals: typeof approvals };
+    setApprovals(result.approvals || []);
+  }, [accessKey]);
+
+  async function decideApproval(id: string, decision: "approve" | "reject") {
+    setApprovalBusy(id);
+    try {
+      const response = await fetch(`/approvals/${id}/${decision}`, {
+        method: "POST", headers: { Authorization: `Bearer ${accessKey}` },
+      });
+      if (!response.ok) throw new Error("Could not record approval decision.");
+      await refreshApprovals();
+    } catch (err) { console.error(err); }
+    finally { setApprovalBusy(null); }
+  }
+
+  useEffect(() => {
+    refreshApprovals().catch(() => {});
+  }, [refreshApprovals]);
 
   useEffect(() => {
     let active = true;
@@ -122,6 +147,18 @@ function Chat({ accessKey, onDisconnect }: { accessKey: string; onDisconnect: ()
       </header>
       <div className="chat-area">
         {stopped && <div className="stop-banner">EMERGENCY STOP ACTIVE · TOOL EXECUTION DISABLED</div>}
+        {approvals.some(item => item.status === "pending") && <section className="approval-panel">
+          <div className="approval-heading"><span>AWAITING YOUR DECISION</span><button onClick={() => refreshApprovals().catch(() => {})}>REFRESH</button></div>
+          {approvals.filter(item => item.status === "pending").map(item => <article className="approval-card" key={item.id}>
+            <div className="approval-action">{item.action}</div><p>{item.summary}</p>
+            <div className="approval-actions">
+              <button disabled={approvalBusy === item.id} onClick={() => decideApproval(item.id, "approve")}>APPROVE</button>
+              <button disabled={approvalBusy === item.id} onClick={() => decideApproval(item.id, "reject")}>REJECT</button>
+              <span>EXPIRES {new Date(item.expires_at).toLocaleString()}</span>
+            </div>
+          </article>)}
+          <p className="approval-footnote">Approval records consent only. No external action is executed by this control.</p>
+        </section>}
         {messages.length === 0 ? <div className="welcome">
           <div className="orb"><div className="orb-core" /></div>
           <p className="eyebrow">YOUR PERSONAL AGENT</p>
