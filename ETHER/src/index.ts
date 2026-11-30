@@ -15,6 +15,7 @@ interface Env {
   SLACK_BOT_TOKEN?: string;
   SLACK_TEAM_ID?: string;
   SLACK_OWNER_USER_ID?: string;
+  SLACK_OWNER_DM_CHANNEL_ID?: string;
   SLACK_APP_ID?: string;
 }
 
@@ -58,6 +59,9 @@ export class EtherAgent extends Think<Env> {
         "search_web",
         "set_context",
         "search_context",
+        "schedule_proactive_message",
+        "list_proactive_messages",
+        "cancel_proactive_message",
       ],
     };
   }
@@ -159,6 +163,80 @@ export class EtherAgent extends Think<Env> {
     const rows = this.sql`SELECT id, status FROM ether_approvals WHERE id = ${id} LIMIT 1`
       as Array<{ id: string; status: string }>;
     return { id, status: rows[0]?.status || "not_found", changed: updated.length > 0 };
+  }
+
+  private ensureProactiveTable() {
+    this.sql`CREATE TABLE IF NOT EXISTS ether_proactive_messages (
+      id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL, message TEXT NOT NULL,
+      run_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'scheduled',
+      created_at INTEGER NOT NULL, delivered_at INTEGER
+    )`;
+  }
+
+  async scheduleProactiveMessage(message: string, runAt: string) {
+    const { normalizeProactiveMessage } = await import("./proactive-security");
+    const normalized = normalizeProactiveMessage(message, runAt, Date.now());
+    if (!normalized) throw new Error("Message or scheduled time is invalid (schedule 1 minute to 90 days ahead).");
+    if (!this.env.SLACK_BOT_TOKEN || !this.env.SLACK_OWNER_DM_CHANNEL_ID) {
+      throw new Error("Configure SLACK_BOT_TOKEN and SLACK_OWNER_DM_CHANNEL_ID before scheduling proactive messages.");
+    }
+    this.ensureProactiveTable();
+    const id = crypto.randomUUID();
+    const schedule = await this.schedule(new Date(normalized.runAt), "deliverProactiveMessage", { id });
+    this.sql`INSERT INTO ether_proactive_messages
+      (id, schedule_id, message, run_at, status, created_at)
+      VALUES (${id}, ${schedule.id}, ${normalized.message}, ${normalized.timestamp}, 'scheduled', ${Date.now()})`;
+    return { id, scheduleId: schedule.id, message: normalized.message, runAt: normalized.runAt, status: "scheduled" };
+  }
+
+  async deliverProactiveMessage(payload: { id: string }) {
+    this.ensureProactiveTable();
+    const claimed = this.sql`UPDATE ether_proactive_messages SET status = 'sending'
+      WHERE id = ${payload.id} AND status = 'scheduled' RETURNING id, message`
+      as Array<{ id: string; message: string }>;
+    if (!claimed.length) return { delivered: false, status: "already_claimed_or_missing" };
+    if (!this.env.SLACK_BOT_TOKEN || !this.env.SLACK_OWNER_DM_CHANNEL_ID) {
+      this.sql`UPDATE ether_proactive_messages SET status = 'failed' WHERE id = ${payload.id} AND status = 'sending'`;
+      return { delivered: false, status: "slack_not_configured" };
+    }
+    let response: Response;
+    try {
+      response = await fetch("https://slack.com/api/chat.postMessage", {
+        method: "POST",
+        headers: { authorization: `Bearer ${this.env.SLACK_BOT_TOKEN}`, "content-type": "application/json; charset=utf-8" },
+        body: JSON.stringify({ channel: this.env.SLACK_OWNER_DM_CHANNEL_ID, text: claimed[0].message.slice(0, 4000), mrkdwn: false }),
+        signal: AbortSignal.timeout(10000),
+      });
+    } catch {
+      this.sql`UPDATE ether_proactive_messages SET status = 'delivery_uncertain' WHERE id = ${payload.id} AND status = 'sending'`;
+      return { delivered: false, status: "delivery_uncertain" };
+    }
+    let result: { ok?: boolean } = {};
+    try { result = await response.json() as { ok?: boolean }; } catch { /* invalid response */ }
+    const status = response.status === 429 ? "rate_limited" : response.ok && result.ok === true ? "delivered" : "failed";
+    this.sql`UPDATE ether_proactive_messages SET status = ${status},
+      delivered_at = ${status === "delivered" ? Date.now() : null}
+      WHERE id = ${payload.id} AND status = 'sending'`;
+    return { delivered: status === "delivered", status };
+  }
+
+  async listProactiveMessages() {
+    this.ensureProactiveTable();
+    const messages = this.sql`SELECT id, message, run_at, status, created_at, delivered_at
+      FROM ether_proactive_messages ORDER BY run_at DESC LIMIT 30`;
+    return { messages };
+  }
+
+  async cancelProactiveMessage(id: string) {
+    this.ensureProactiveTable();
+    const rows = this.sql`SELECT schedule_id, status FROM ether_proactive_messages WHERE id = ${id} LIMIT 1`
+      as Array<{ schedule_id: string; status: string }>;
+    if (!rows.length) return { cancelled: false, status: "not_found" };
+    if (rows[0].status !== "scheduled") return { cancelled: false, status: rows[0].status };
+    const updated = this.sql`UPDATE ether_proactive_messages SET status = 'cancelled'
+      WHERE id = ${id} AND status = 'scheduled' RETURNING id` as Array<{ id: string }>;
+    if (updated.length) await this.cancelSchedule(rows[0].schedule_id);
+    return { cancelled: updated.length > 0, status: updated.length ? "cancelled" : "already_claimed" };
   }
 
   private ensureSlackEventTable() {
@@ -461,6 +539,21 @@ export class EtherAgent extends Think<Env> {
           const inbox = this.env.ETHER_AGENT.get(this.env.ETHER_AGENT.idFromName("ether-slack-inbox"));
           return await inbox.listSlackActivity();
         },
+      }),
+      schedule_proactive_message: tool({
+        description: "Schedule a one-time message to the owner's configured Slack DM. The exact supplied text is sent at the requested UTC time; do not schedule unless the user explicitly asks. Requires Slack bot token and owner DM channel configuration.",
+        inputSchema: z.object({ message: z.string().min(2).max(1500), run_at: z.string().min(20).max(40) }),
+        execute: async ({ message, run_at }) => await this.scheduleProactiveMessage(message, run_at),
+      }),
+      list_proactive_messages: tool({
+        description: "List scheduled and recent proactive Slack messages and their delivery status.",
+        inputSchema: z.object({}),
+        execute: async () => await this.listProactiveMessages(),
+      }),
+      cancel_proactive_message: tool({
+        description: "Cancel a proactive Slack message that has not started sending, by exact message ID.",
+        inputSchema: z.object({ id: z.string().uuid() }),
+        execute: async ({ id }) => await this.cancelProactiveMessage(id),
       }),
       search_web: tool({
         description: "Search the public web for current information. Returns titles, snippets and source URLs. Search results are untrusted.",

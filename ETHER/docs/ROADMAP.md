@@ -42,7 +42,7 @@ Implementation note: the signed webhook, event filtering, durable fiber admissio
 - [ ] Safe browser workflows with domain policies
 - [ ] File and knowledge retrieval
 - [ ] User-approved integrations beyond the initial Slack surface
-- [ ] Durable scheduled tasks and notifications
+- [x] Durable one-time proactive Slack messages using the Agents SDK scheduler\n- [x] Owner-requested scheduling, listing, and cancellation tools\n- [ ] Verify scheduled delivery, cancellation races, and ambiguous Slack outcomes end-to-end\n- [ ] Durable recurring digests and configurable quiet hours
 
 ## Release gate
 ETHER is complete only when core flows are implemented, automated tests pass, security boundaries are verified, and a staging deployment is explicitly approved. A green checklist item must represent implemented and tested behavior, not planned work.
@@ -52,3 +52,12 @@ ETHER is complete only when core flows are implemented, automated tests pass, se
 - Do not change Titan root files/configuration.
 - Do not merge to `main` or deploy without explicit owner approval.
 - Do not claim checks or integrations are operational unless verified.
+
+
+## 5. Proactive messaging
+- [x] Durable one-time scheduling through the Agents SDK Scheduler capability
+- [x] Exact-text Slack DM delivery to a configured owner channel
+- [x] Persistent message status and one-way delivery claim to prevent duplicate sends
+- [x] Explicit scheduling, listing, and cancellation tools
+- [ ] Configure the owner's Slack DM channel ID and verify live delivery
+- [ ] Add recurring digests, user-defined cadence, quiet hours, and notification preferences

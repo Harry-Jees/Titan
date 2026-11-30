@@ -69,3 +69,10 @@ Set secrets with Wrangler secrets and non-secret IDs as Worker vars. Never put t
 The webhook, event filtering, durable admission, conversation routing, reply path, and explicit rate-limit retry path are implemented on `feature/ether-agent`. Unit tests cover Slack signatures, event allowlisting, bot/subtype rejection, DM-only validation, and bounded Retry-After parsing. Durable fiber recovery and live workspace delivery still require integration testing. The full integration is **not yet verified in the owner's workspace**. Before enabling the Slack Event Subscription URL, run CI, configure the four required values (three if app ID verification is omitted), install the app with only the approved scopes, and complete signed URL-verification, DM, mention, duplicate-event, emergency-STOP, and delivery-failure tests.
 
 The full generic Chat SDK Slack example manifest is intentionally not used because it requests substantially broader scopes and event subscriptions than the owner approved.
+
+
+## Proactive owner messages
+
+One-time proactive messages use the Agents SDK durable scheduler (SQLite-backed schedules and the Lifecycle-managed Durable Object alarm). Configure `SLACK_OWNER_DM_CHANNEL_ID` to the owner's direct-message channel ID in addition to the bot token. The model can schedule, list, and cancel reminders only when the owner explicitly requests it. The exact message text is delivered; ETHER does not invent unsolicited messages or run a background monitoring loop.
+
+Delivery claims the task in SQLite before contacting Slack. Successful sends are marked delivered. Definite HTTP 429 responses are marked rate_limited; other definite API failures are failed. Network ambiguity is marked delivery_uncertain and is never automatically resent, preventing duplicate messages. Scheduling is not active until Slack credentials and the owner DM channel ID are configured.
