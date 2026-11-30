@@ -1,5 +1,5 @@
 import { routeAgentRequest } from "agents";
-import { Think } from "@cloudflare/think";
+import { Think, type Session } from "@cloudflare/think";
 import { createAI } from "agents/models/ai-sdk";
 import { tool } from "ai";
 import { z } from "zod";
@@ -30,7 +30,7 @@ export class EtherAgent extends Think<Env> {
     );
   }
 
-  configureSession(session: any) {
+  configureSession(session: Session) {
     return session
       .withContext("soul", {
         provider: { get: async () => SYSTEM_PROMPT },
