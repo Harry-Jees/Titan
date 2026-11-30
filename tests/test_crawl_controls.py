@@ -81,7 +81,7 @@ class CrawlerControlTests(unittest.TestCase):
             saved, request_once, _, _ = self._run_main(
                 directory,
                 initial_state={"remaining_queue": ["https://example.org/page"]},
-                control_results=[None, None, None, "signal"],
+                control_results=[None, None, None, None, "signal"],
                 fetch_result=(None, None, "timeout"),
             )
 
@@ -99,7 +99,7 @@ class CrawlerControlTests(unittest.TestCase):
                     "remaining_queue": [url],
                     "http_validators": {url: {"etag": '"old-representation"'}},
                 },
-                control_results=[None, None, None, None],
+                control_results=[None, None, None, None, None],
                 fetch_result=(b"", url, 200),
             )
 
@@ -165,6 +165,25 @@ class CrawlerControlTests(unittest.TestCase):
         self.assertGreater(len(pages), 0)
         self.assertLess(len(pages), 300)
         self.assertEqual(len(stop_checks), 1)
+
+
+    def test_pause_during_robots_lookup_requeues_before_page_fetch(self):
+        url = "https://example.org/page"
+        with tempfile.TemporaryDirectory() as directory:
+            saved, request_once, _, _ = self._run_main(
+                directory,
+                initial_state={"remaining_queue": [url]},
+                # Startup, post-discovery and loop-entry checks are clear. The
+                # request arrives while allowed() is resolving robots.txt.
+                control_results=[None, None, None, "pause-file"],
+                fetch_result=(b"unused", url, 200),
+            )
+
+            request_once.assert_not_called()
+            self.assertEqual(saved["remaining_queue"], [url])
+            self.assertEqual(saved["stop_reason"], "pause-file")
+            self.assertTrue(saved["paused"])
+            self.assertFalse(saved["stopped"])
 
 
 if __name__ == "__main__":
