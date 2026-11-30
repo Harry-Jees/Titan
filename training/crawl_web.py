@@ -607,7 +607,17 @@ def _run_crawl():
             if stop_reason:
                 break
             url=queue.popleft()
-            if not allowed(url): continue
+            allowed_url = allowed(url)
+            # A robots.txt lookup can take a network round-trip. Honor a pause/stop
+            # requested during that lookup before issuing the page request, and keep
+            # the URL at the front of the checkpointed frontier for the next run.
+            pending_stop = control_reason()
+            if pending_stop:
+                queue.appendleft(url)
+                stop_reason = pending_stop
+                break
+            if not allowed_url:
+                continue
             previous_validators = http_validators.get(url, {})
             response_metadata = {}
             body,final,status=request_once(
