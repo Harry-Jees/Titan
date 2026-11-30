@@ -15,3 +15,61 @@ export async function verifySlackSignature(request: Request, rawBody: string, si
   }
   return mismatch === 0;
 }
+
+export type SlackEventInput = {
+  eventId: string;
+  teamId: string;
+  eventType: "app_mention" | "message.im";
+  channelId: string;
+  userId: string;
+  messageTs: string;
+  threadTs: string | null;
+  text: string;
+};
+
+export type SlackEventEnvelope = {
+  type?: string;
+  challenge?: string;
+  team_id?: string;
+  api_app_id?: string;
+  event_id?: string;
+  event?: {
+    type?: string;
+    subtype?: string;
+    bot_id?: string;
+    user?: string;
+    channel?: string;
+    channel_type?: string;
+    ts?: string;
+    thread_ts?: string;
+    text?: string;
+  };
+};
+
+export function normalizeSlackEvent(
+  payload: SlackEventEnvelope,
+  allowlist: { teamId: string; ownerUserId: string; appId?: string },
+): SlackEventInput | null {
+  if (payload.type !== "event_callback" || payload.team_id !== allowlist.teamId) return null;
+  if (allowlist.appId && payload.api_app_id !== allowlist.appId) return null;
+  const event = payload.event;
+  if (!payload.event_id || !/^[A-Za-z0-9_-]{1,128}$/.test(payload.event_id) ||
+      !event || (event.type !== "app_mention" && event.type !== "message.im")) return null;
+  if (event.subtype || event.bot_id || !event.user || event.user !== allowlist.ownerUserId ||
+      !event.channel || !/^[A-Z0-9]{8,}$/.test(event.channel) ||
+      !event.ts || !/^\\d{1,20}\\.\\d{1,10}$/.test(event.ts) ||
+      typeof event.text !== "string" || !event.text.trim()) return null;
+  if (event.type === "message.im" && event.channel_type !== "im") return null;
+  const text = event.text.replace(/<@[A-Z0-9]+>/g, "").trim().slice(0, 6000);
+  if (!text) return null;
+  return {
+    eventId: payload.event_id,
+    teamId: payload.team_id,
+    eventType: event.type,
+    channelId: event.channel,
+    userId: event.user,
+    messageTs: event.ts,
+    threadTs: event.thread_ts || null,
+    text,
+  };
+}
