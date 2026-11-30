@@ -57,7 +57,7 @@ export function normalizeSlackEvent(
       !event || (event.type !== "app_mention" && event.type !== "message.im")) return null;
   if (event.subtype || event.bot_id || !event.user || event.user !== allowlist.ownerUserId ||
       !event.channel || !/^[A-Z0-9]{8,}$/.test(event.channel) ||
-      !event.ts || !/^\\d{1,20}\\.\\d{1,10}$/.test(event.ts) ||
+      !event.ts || !/^\d{1,20}\.\d{1,10}$/.test(event.ts) ||
       typeof event.text !== "string" || !event.text.trim()) return null;
   if (event.type === "message.im" && event.channel_type !== "im") return null;
   const text = event.text.replace(/<@[A-Z0-9]+>/g, "").trim().slice(0, 6000);
