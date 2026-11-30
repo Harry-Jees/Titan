@@ -187,5 +187,24 @@ def safe_get(
         if same_host_redirects and target_host != original_host:
             raise UnsafeCrawlerURL("Cross-host crawler redirects are disabled.")
         kwargs.pop("params", None)
+        # Entity validators belong to the original resource; do not forward
+        # them to a different path reached through a redirect.
+        request_headers = kwargs.get("headers")
+        if isinstance(request_headers, dict):
+            conditional = {
+                "if-match",
+                "if-none-match",
+                "if-modified-since",
+                "if-unmodified-since",
+                "if-range",
+            }
+            retained = {
+                key: value for key, value in request_headers.items()
+                if key.lower() not in conditional
+            }
+            if retained:
+                kwargs["headers"] = retained
+            else:
+                kwargs.pop("headers", None)
         current = decision.normalized_url
     raise TooManyRedirects("Crawler redirect limit exceeded.")

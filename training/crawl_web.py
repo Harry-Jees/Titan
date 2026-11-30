@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Resumable, robots-aware sitemap crawler with per-host pacing and bounded downloads."""
 from __future__ import annotations
-import gzip, hashlib, ipaddress, io, json, os, re, sys, time, zlib
+import gzip, hashlib, ipaddress, io, json, os, re, signal, sys, time, zlib
+from contextlib import contextmanager
 from collections import deque
 from pathlib import Path
 from urllib.parse import urljoin, urlparse, urldefrag
@@ -38,10 +39,60 @@ MAX_RUN_SECONDS=CONFIG.max_run_seconds
 MAX_HOSTS=CONFIG.max_hosts_per_run
 RECRAWL_INTERVAL=CONFIG.recrawl_interval_seconds
 MAX_QUEUE_SIZE=CONFIG.max_queue_size
+MAX_VALIDATOR_ENTRIES=MAX_QUEUE_SIZE
+MAX_CHECKPOINT_BYTES = 16_000_000
+MAX_CHECKPOINT_LIST_ITEMS = 100_000
+MAX_FETCH_ATTEMPTS=3
+RETRYABLE_STATUS_CODES={408,425,429,500,502,503,504}
+MAX_RETRY_DELAY_SECONDS=30
 TOTAL_BYTES=0
 STARTED_AT=time.monotonic()
 REQUESTED_HOSTS:set[str]=set()
 BUDGET_EXHAUSTED=False
+STOP_REQUESTED = False
+
+
+def _handle_stop_signal(_signum, _frame):
+    global STOP_REQUESTED
+    STOP_REQUESTED = True
+
+
+@contextmanager
+def graceful_stop_signals():
+    """Convert SIGINT/SIGTERM into a bounded stop at the next checkpoint boundary."""
+    global STOP_REQUESTED
+    STOP_REQUESTED = False
+    previous = {}
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        try:
+            previous[signum] = signal.signal(signum, _handle_stop_signal)
+        except (ValueError, OSError):
+            # Signal handlers can only be installed from the main interpreter thread.
+            continue
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def control_reason():
+    """Return a local pause/stop request without introducing a remote control surface."""
+    if STOP_REQUESTED:
+        return "signal"
+    for variable, reason in (
+        ("TITAN_CRAWL_STOP_FILE", "stop-file"),
+        ("TITAN_CRAWL_PAUSE_FILE", "pause-file"),
+    ):
+        configured = os.getenv(variable, "").strip()
+        if not configured:
+            continue
+        try:
+            if Path(configured).is_file():
+                return reason
+        except OSError:
+            return "control-file-error"
+    return None
 
 # Sitemap documents are untrusted input. Bound both compressed and expanded
 # data, parser work and discovered locations before adding URLs to the queue.
@@ -80,6 +131,8 @@ def _sitemap_locations(
     sitemap_url: str,
     final_url: str,
     budget: int,
+    *,
+    should_stop=None,
 ) -> tuple[list[str], list[str]]:
     """Extract same-origin page and nested-sitemap URLs with bounded XML work."""
     if budget <= 0:
@@ -100,6 +153,9 @@ def _sitemap_locations(
                 raise SitemapLimitError("Sitemap XML nesting exceeds the safety limit.")
             if elements > MAX_SITEMAP_ELEMENTS:
                 raise SitemapLimitError("Sitemap XML element count exceeds the safety limit.")
+            # Check on start events so a stop is observed even in deeply nested XML.
+            if should_stop is not None and elements % 256 == 0 and should_stop():
+                break
             continue
 
         if element.tag.rsplit("}", 1)[-1].lower() == "loc" and element.text:
@@ -188,7 +244,78 @@ def build_frontier(
     return queue
 
 
-def request_once(url:str):
+def _safe_validator(value: object, limit: int) -> str:
+    if not isinstance(value, str):
+        return ""
+    candidate = value.strip()
+    if not candidate or len(candidate) > limit:
+        return ""
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in candidate):
+        return ""
+    return candidate
+
+
+def conditional_headers(validators: object) -> dict[str, str]:
+    """Build bounded conditional GET headers from a trusted local checkpoint."""
+    if not isinstance(validators, dict):
+        return {}
+    headers = {}
+    etag = _safe_validator(validators.get("etag"), 1024)
+    modified = _safe_validator(validators.get("last_modified"), 128)
+    if etag:
+        headers["If-None-Match"] = etag
+    if modified:
+        headers["If-Modified-Since"] = modified
+    return headers
+
+
+def merge_http_validators(
+    previous: object,
+    response_headers: object,
+    *,
+    preserve_missing: bool = False,
+) -> dict[str, str]:
+    """Keep only bounded ETag/Last-Modified values from an HTTP response."""
+    previous_values = previous if isinstance(previous, dict) else {}
+    headers = response_headers if hasattr(response_headers, "get") else {}
+    result = {}
+    for header, key, limit in (
+        ("ETag", "etag", 1024),
+        ("Last-Modified", "last_modified", 128),
+    ):
+        value = headers.get(header)
+        if value is None and preserve_missing:
+            value = previous_values.get(key)
+        candidate = _safe_validator(value, limit)
+        if candidate:
+            result[key] = candidate
+    return result
+
+
+def _retry_delay(response, attempt: int) -> int:
+    raw = response.headers.get("Retry-After", "")
+    try:
+        requested = int(raw) if str(raw).strip().isdigit() else 2 ** attempt
+    except (TypeError, ValueError):
+        requested = 2 ** attempt
+    return min(MAX_RETRY_DELAY_SECONDS, max(1, requested))
+
+
+def _wait_for_retry(delay: int) -> bool:
+    global BUDGET_EXHAUSTED
+    if time.monotonic() - STARTED_AT + delay >= MAX_RUN_SECONDS:
+        BUDGET_EXHAUSTED = True
+        return False
+    time.sleep(delay)
+    return True
+
+
+def request_once(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    response_metadata: dict[str, str] | None = None,
+):
     global TOTAL_BYTES, BUDGET_EXHAUSTED
 
     if BUDGET_EXHAUSTED or time.monotonic() - STARTED_AT >= MAX_RUN_SECONDS:
@@ -205,51 +332,116 @@ def request_once(url:str):
             return None, None, "budget-exhausted"
         REQUESTED_HOSTS.add(host)
 
-    wait=PER_HOST_DELAY-(time.monotonic()-LAST_HIT.get(host,0))
-    if wait>0:
-        if time.monotonic() - STARTED_AT + wait >= MAX_RUN_SECONDS:
+    request_options = {
+        "timeout": TIMEOUT,
+        "stream": True,
+        "max_redirects": 5,
+        "same_host_redirects": True,
+    }
+    if headers:
+        request_options["headers"] = headers
+
+    for attempt in range(MAX_FETCH_ATTEMPTS):
+        if BUDGET_EXHAUSTED or time.monotonic() - STARTED_AT >= MAX_RUN_SECONDS:
             BUDGET_EXHAUSTED = True
             return None, None, "budget-exhausted"
-        time.sleep(wait)
-    LAST_HIT[host]=time.monotonic()
-    response=None
-    try:
-        response=safe_get(SESSION,url,timeout=TIMEOUT,stream=True,
-                          max_redirects=5,same_host_redirects=True)
-        if response.status_code!=200:
-            code=response.status_code; response.close(); return None,None,code
-        ctype=response.headers.get("content-type","").lower()
-        if not any(x in ctype for x in ("text/html","application/xhtml+xml","application/xml","text/plain")):
-            response.close(); return None,None,"non-text"
-        length=response.headers.get("content-length")
-        if length:
-            try:
-                if int(length)>MAX_BYTES:
-                    response.close(); return None,None,"too-large"
-            except ValueError:
-                response.close(); return None,None,"invalid-content-length"
-        chunks=[]; total=0
-        read_size=min(65536,max(1,MAX_TOTAL_BYTES-TOTAL_BYTES))
-        for chunk in response.iter_content(read_size):
-            if time.monotonic() - STARTED_AT >= MAX_RUN_SECONDS:
-                response.close()
-                BUDGET_EXHAUSTED=True
+        if TOTAL_BYTES >= MAX_TOTAL_BYTES:
+            BUDGET_EXHAUSTED = True
+            return None, None, "budget-exhausted"
+
+        wait=PER_HOST_DELAY-(time.monotonic()-LAST_HIT.get(host,0))
+        if wait>0:
+            if time.monotonic() - STARTED_AT + wait >= MAX_RUN_SECONDS:
+                BUDGET_EXHAUSTED = True
                 return None,None,"budget-exhausted"
-            total+=len(chunk)
-            if total>MAX_BYTES:
-                response.close(); return None,None,"too-large"
-            TOTAL_BYTES+=len(chunk)
-            if TOTAL_BYTES>MAX_TOTAL_BYTES:
+            time.sleep(wait)
+        LAST_HIT[host]=time.monotonic()
+        response=None
+        try:
+            response = safe_get(SESSION, url, **request_options)
+            if response.status_code == 304:
+                if response_metadata is not None:
+                    for header in ("ETag", "Last-Modified"):
+                        value = response.headers.get(header)
+                        if value is not None:
+                            response_metadata[header] = value
+                final = response.url
                 response.close()
-                BUDGET_EXHAUSTED=True
+                return None, final, 304
+            if response.status_code in RETRYABLE_STATUS_CODES:
+                status = response.status_code
+                delay = _retry_delay(response, attempt)
+                response.close()
+                if attempt + 1 < MAX_FETCH_ATTEMPTS:
+                    if _wait_for_retry(delay):
+                        continue
+                    return None, None, "budget-exhausted"
+                return None, None, status
+            if response.status_code!=200:
+                code=response.status_code
+                response.close()
+                return None,None,code
+
+            staged_metadata = {
+                header: value
+                for header in ("ETag", "Last-Modified")
+                if (value := response.headers.get(header)) is not None
+            }
+            ctype=response.headers.get("content-type","").lower()
+            if not any(x in ctype for x in ("text/html","application/xhtml+xml","application/xml","text/plain")):
+                response.close()
+                return None,None,"non-text"
+            length=response.headers.get("content-length")
+            if length:
+                try:
+                    if int(length)>MAX_BYTES:
+                        response.close()
+                        return None,None,"too-large"
+                except ValueError:
+                    response.close()
+                    return None,None,"invalid-content-length"
+            chunks=[]
+            total=0
+            read_size=min(65536,max(1,MAX_TOTAL_BYTES-TOTAL_BYTES))
+            for chunk in response.iter_content(read_size):
+                if time.monotonic() - STARTED_AT >= MAX_RUN_SECONDS:
+                    response.close()
+                    BUDGET_EXHAUSTED=True
+                    return None,None,"budget-exhausted"
+                total+=len(chunk)
+                if total>MAX_BYTES:
+                    response.close()
+                    return None,None,"too-large"
+                TOTAL_BYTES+=len(chunk)
+                if TOTAL_BYTES>MAX_TOTAL_BYTES:
+                    response.close()
+                    BUDGET_EXHAUSTED=True
+                    return None,None,"budget-exhausted"
+                chunks.append(chunk)
+            final=response.url
+            response.close()
+            if response_metadata is not None:
+                response_metadata.clear()
+                response_metadata.update(staged_metadata)
+            return b"".join(chunks),final,200
+        except (requests.exceptions.SSLError, requests.exceptions.ProxyError) as exc:
+            if response is not None:
+                response.close()
+            return None,None,type(exc).__name__
+        except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as exc:
+            if response is not None:
+                response.close()
+            if attempt + 1 < MAX_FETCH_ATTEMPTS:
+                if _wait_for_retry(min(MAX_RETRY_DELAY_SECONDS, 2 ** attempt)):
+                    continue
                 return None,None,"budget-exhausted"
-            chunks.append(chunk)
-        final=response.url
-        response.close()
-        return b"".join(chunks),final,200
-    except (requests.RequestException,UnsafeCrawlerURL,ValueError,OSError) as exc:
-        if response is not None: response.close()
-        return None,None,type(exc).__name__
+            return None,None,type(exc).__name__
+        except (requests.RequestException,UnsafeCrawlerURL,ValueError,OSError) as exc:
+            if response is not None:
+                response.close()
+            return None,None,type(exc).__name__
+
+    return None,None,"retry-exhausted"
 
 def allowed(url:str)->bool:
     if BUDGET_EXHAUSTED: return False
@@ -263,35 +455,89 @@ def allowed(url:str)->bool:
         ROBOTS[origin]=parser
     return ROBOTS[origin].can_fetch(UA,url)
 
-def sitemap_urls(seed:str,budget:int)->list[str]:
-    p=urlparse(seed); candidates=[seed.rstrip("/")+"/robots.txt",seed.rstrip("/")+"/sitemap.xml",f"{p.scheme}://{p.netloc}/sitemap.xml"]
-    queue=deque()
+def sitemap_urls(seed: str, budget: int, *, should_stop=None) -> list[str]:
+    """Discover bounded same-origin sitemap URLs while honoring pause/stop requests."""
+    stop_requested = should_stop or control_reason
+    found: list[str] = []
+    if stop_requested():
+        return found
+
+    parsed_seed = urlparse(seed)
+    candidates = [
+        seed.rstrip("/") + "/robots.txt",
+        seed.rstrip("/") + "/sitemap.xml",
+        f"{parsed_seed.scheme}://{parsed_seed.netloc}/sitemap.xml",
+    ]
+    queue = deque()
+
     for candidate in candidates:
+        if stop_requested():
+            break
         if candidate.endswith("robots.txt"):
-            body,_,status=request_once(candidate)
-            if body and status==200:
-                for line in body.decode("utf-8","ignore").splitlines():
+            body, _, status = request_once(candidate)
+            if stop_requested():
+                break
+            if body and status == 200:
+                for line in body.decode("utf-8", "ignore").splitlines():
+                    if stop_requested():
+                        return found
                     if line.lower().startswith("sitemap:"):
-                        link=clean_url(line.split(":",1)[1].strip())
-                        if link and urlparse(link).netloc==p.netloc and len(queue)<MAX_SITEMAP_LOCATIONS: queue.append(link)
-        else: queue.append(candidate)
-    seen_maps=set(); found=[]
-    while queue and len(found)<budget and len(seen_maps)<500 and not BUDGET_EXHAUSTED:
-        sitemap=queue.popleft()
-        if sitemap in seen_maps or not public_url(sitemap) or urlparse(sitemap).netloc!=p.netloc or not allowed(sitemap): continue
-        seen_maps.add(sitemap); body,final,status=request_once(sitemap)
-        if not body or status!=200: continue
+                        link = clean_url(line.split(":", 1)[1].strip())
+                        if (
+                            link
+                            and urlparse(link).netloc == parsed_seed.netloc
+                            and len(queue) < MAX_SITEMAP_LOCATIONS
+                        ):
+                            queue.append(link)
+        else:
+            queue.append(candidate)
+
+    seen_maps = set()
+    while queue and len(found) < budget and len(seen_maps) < 500 and not BUDGET_EXHAUSTED:
+        if stop_requested():
+            break
+        sitemap = queue.popleft()
+        if (
+            sitemap in seen_maps
+            or not public_url(sitemap)
+            or urlparse(sitemap).netloc != parsed_seed.netloc
+        ):
+            continue
+        if not allowed(sitemap):
+            continue
+        if stop_requested():
+            break
+
+        seen_maps.add(sitemap)
+        body, final, status = request_once(sitemap)
+        if stop_requested():
+            break
+        if not body or status != 200:
+            continue
         try:
-            pages, nested = _sitemap_locations(body, sitemap, final or sitemap, budget - len(found))
+            pages, nested = _sitemap_locations(
+                body,
+                sitemap,
+                final or sitemap,
+                budget - len(found),
+                should_stop=stop_requested,
+            )
         except (ET.ParseError, SitemapLimitError, OSError, EOFError):
             continue
+
         found.extend(pages[:max(0, budget - len(found))])
+        if stop_requested():
+            break
         for link in nested:
+            if stop_requested():
+                break
             if len(queue) >= MAX_SITEMAP_LOCATIONS:
                 break
             if link not in seen_maps and link not in queue:
                 queue.append(link)
+
     return found
+
 
 def extract(url:str,html:bytes,final_url:str):
     if not public_url(final_url): return None
@@ -310,38 +556,170 @@ def extract(url:str,html:bytes,final_url:str):
             "license_note":"Check source terms before reuse for training."}
 
 
-def main():
+
+def _read_checkpoint_candidate(path: Path) -> dict | None:
+    """Read a bounded, structurally valid checkpoint without mutating it."""
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_CHECKPOINT_BYTES + 1)
+        if len(raw) > MAX_CHECKPOINT_BYTES:
+            return None
+        value = json.loads(raw)
+    except (OSError, UnicodeError, ValueError):
+        return None
+
+    if not isinstance(value, dict):
+        return None
+    for field in ("seen_urls", "seen_hashes", "remaining_queue", "hosts_touched"):
+        entries = value.get(field)
+        if entries is None:
+            continue
+        if (
+            not isinstance(entries, list)
+            or len(entries) > MAX_CHECKPOINT_LIST_ITEMS
+            or any(not isinstance(item, str) for item in entries)
+        ):
+            return None
+    for field in ("last_crawled_at", "http_validators"):
+        entries = value.get(field)
+        if entries is not None and not isinstance(entries, dict):
+            return None
+    return value
+
+
+def _load_checkpoint(path: Path) -> dict:
+    """Prefer the committed checkpoint; recover a complete atomic temp snapshot if needed."""
+    primary = _read_checkpoint_candidate(path)
+    if primary is not None:
+        return primary
+
+    temporary_path = path.with_name(path.name + ".tmp")
+    temporary = _read_checkpoint_candidate(temporary_path)
+    if temporary is not None:
+        print("Recovered crawler checkpoint from valid temporary snapshot.", file=sys.stderr)
+        return temporary
+
+    if path.exists() or temporary_path.exists():
+        print(
+            "Ignoring invalid crawler checkpoint and temporary snapshot; starting with a bounded fresh frontier.",
+            file=sys.stderr,
+        )
+    return {}
+
+
+def _run_crawl():
     if not SEEDS.exists(): raise SystemExit(f"Seed list missing: {SEEDS}")
     seeds=[line.strip() for line in SEEDS.read_text(encoding="utf-8").splitlines() if line.strip() and not line.lstrip().startswith("#")]
     state={"seen_urls":[],"seen_hashes":[],"last_crawled_at":{},"remaining_queue":[]}
-    if STATE.exists():
-        try:
-            loaded=json.loads(STATE.read_text(encoding="utf-8"))
-            if isinstance(loaded,dict): state.update(loaded)
-        except (OSError,ValueError):
-            print("Ignoring unreadable crawler checkpoint; starting with a bounded fresh frontier.",file=sys.stderr)
+    state.update(_load_checkpoint(STATE))
 
     seen_urls=set(state.get("seen_urls",[]))
     seen_hashes=set(state.get("seen_hashes",[]))
     last_crawled_at=dict(state.get("last_crawled_at",{})) if isinstance(state.get("last_crawled_at",{}),dict) else {}
+    raw_validators = state.get("http_validators", {})
+    http_validators = {}
+    if isinstance(raw_validators, dict):
+        for validator_url, values in list(raw_validators.items())[-MAX_VALIDATOR_ENTRIES:]:
+            normalized_url = clean_url(validator_url) if isinstance(validator_url, str) else ""
+            normalized_values = merge_http_validators(values, {}, preserve_missing=True)
+            if normalized_url and normalized_values:
+                http_validators[normalized_url] = normalized_values
     discovered=[]
     per_seed=max(100,min(5000,TARGET//max(1,len(seeds))*3))
+    stop_reason = None
+
+    def check_discovery_control():
+        nonlocal stop_reason
+        reason = control_reason()
+        if reason:
+            stop_reason = reason
+        return reason
+
+    stop_reason = check_discovery_control()
     for seed in seeds:
-        if BUDGET_EXHAUSTED: break
-        if not public_url(seed): continue
-        discovered.extend(sitemap_urls(seed,per_seed))
+        if stop_reason or BUDGET_EXHAUSTED:
+            break
+        if not public_url(seed):
+            continue
+        discovered.extend(sitemap_urls(seed, per_seed, should_stop=check_discovery_control))
+        check_discovery_control()
 
     queue=build_frontier(discovered,state,now=time.time())
     OUT.parent.mkdir(parents=True,exist_ok=True); CYCLE_OUT.parent.mkdir(parents=True,exist_ok=True)
     fetched_count=0
     new_count=0
+    not_modified_count=0
     with OUT.open("a",encoding="utf-8") as corpus,CYCLE_OUT.open("w",encoding="utf-8") as cycle:
         while queue and fetched_count<TARGET and not BUDGET_EXHAUSTED:
+            stop_reason = stop_reason or control_reason()
+            if stop_reason:
+                break
             url=queue.popleft()
-            if not allowed(url): continue
-            body,final,status=request_once(url)
-            if status=="budget-exhausted": break
+            allowed_url = allowed(url)
+            # A robots.txt lookup can take a network round-trip. Honor a pause/stop
+            # requested during that lookup before issuing the page request, and keep
+            # the URL at the front of the checkpointed frontier for the next run.
+            pending_stop = control_reason()
+            if pending_stop:
+                queue.appendleft(url)
+                stop_reason = pending_stop
+                break
+            if not allowed_url:
+                continue
+            previous_validators = http_validators.get(url, {})
+            response_metadata = {}
+            body,final,status=request_once(
+                url,
+                headers=conditional_headers(previous_validators),
+                response_metadata=response_metadata,
+            )
+            pending_stop = control_reason()
+            if status=="budget-exhausted":
+                queue.appendleft(url)
+                stop_reason = "budget-exhausted"
+                break
+            if pending_stop:
+                if status not in (200, 304):
+                    queue.appendleft(url)
+                    stop_reason = pending_stop
+                    break
+                stop_reason = pending_stop
+            if status == 304:
+                unchanged_validators = merge_http_validators(
+                    previous_validators, response_metadata, preserve_missing=True
+                )
+                if unchanged_validators:
+                    http_validators[url] = unchanged_validators
+                else:
+                    http_validators.pop(url, None)
+                while len(http_validators) > MAX_VALIDATOR_ENTRIES:
+                    del http_validators[next(iter(http_validators))]
+                seen_urls.add(url)
+                last_crawled_at[url]=time.time()
+                fetched_count+=1
+                not_modified_count+=1
+                if stop_reason:
+                    break
+                continue
+            if status == 200 and not body:
+                # An empty representation was not indexed. Do not retain a validator
+                # for an older body, or a later 304 could falsely refresh stale content.
+                http_validators.pop(url, None)
+                seen_urls.add(url)
+                last_crawled_at[url]=time.time()
+                fetched_count+=1
+                if stop_reason:
+                    break
+                continue
             if not body or status!=200 or not final: continue
+
+            updated_validators = merge_http_validators({}, response_metadata)
+            if updated_validators:
+                http_validators[url] = updated_validators
+                while len(http_validators) > MAX_VALIDATOR_ENTRIES:
+                    del http_validators[next(iter(http_validators))]
+            else:
+                http_validators.pop(url, None)
 
             seen_urls.add(url)
             last_crawled_at[url]=time.time()
@@ -352,6 +730,8 @@ def main():
             seen_hashes.add(item["content_sha256"])
             line=json.dumps(item,ensure_ascii=False)+"\n"
             corpus.write(line); corpus.flush(); cycle.write(line); cycle.flush(); new_count+=1
+            if stop_reason:
+                break
             if fetched_count%100==0:
                 print(f"Fetched {fetched_count}/{TARGET}; new={new_count}; queue={len(queue)}")
 
@@ -359,6 +739,7 @@ def main():
     summary={
         "fetched_pages":fetched_count,
         "new_pages":new_count,
+        "not_modified_pages":not_modified_count,
         "target_pages":TARGET,
         "target_met":fetched_count>=TARGET,
         "unique_urls_seen":len(seen_urls),
@@ -367,24 +748,47 @@ def main():
         "total_bytes":TOTAL_BYTES,
         "hosts_touched":len(REQUESTED_HOSTS),
         "budget_exhausted":BUDGET_EXHAUSTED,
+        "stop_reason":stop_reason,
+        "paused":stop_reason == "pause-file",
+        "stopped":stop_reason in {"signal", "stop-file", "control-file-error"},
     }
-    STATE.write_text(json.dumps({
+    checkpoint = {
         "seen_urls":sorted(seen_urls),
         "seen_hashes":sorted(seen_hashes),
         "last_crawled_at":last_crawled_at,
         "last_run":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),
         "fetched_pages":fetched_count,
         "new_pages":new_count,
+        "not_modified_pages":not_modified_count,
         "target_pages":TARGET,
         "target_met":fetched_count>=TARGET,
         "remaining_queue":remaining,
+        "http_validators":http_validators,
         "total_bytes":TOTAL_BYTES,
         "hosts_touched":sorted(REQUESTED_HOSTS),
         "budget_exhausted":BUDGET_EXHAUSTED,
-    }),encoding="utf-8")
+        "stop_reason":stop_reason,
+        "paused":stop_reason == "pause-file",
+        "stopped":stop_reason in {"signal", "stop-file", "control-file-error"},
+    }
+    temporary = STATE.with_name(STATE.name + ".tmp")
+    try:
+        temporary.write_text(json.dumps(checkpoint), encoding="utf-8")
+        temporary.replace(STATE)
+    except OSError:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     print(json.dumps(summary,sort_keys=True))
-    if fetched_count<TARGET:
+    if fetched_count<TARGET and stop_reason not in {"pause-file", "stop-file", "signal"}:
         print("Fetch target not met: source availability, robots rules, queue depth or an aggregate budget may constrain this cycle.",file=sys.stderr)
+
+
+def main():
+    with graceful_stop_signals():
+        _run_crawl()
 
 
 if __name__=="__main__":

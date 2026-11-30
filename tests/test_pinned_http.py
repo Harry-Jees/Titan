@@ -82,6 +82,40 @@ class PinnedTransportTests(unittest.TestCase):
                 safe_get(session, "https://docs.example.org/start")
         adapter.close()
 
+    def test_safe_get_drops_entity_validators_after_same_host_redirect(self):
+        adapter = PinnedHTTPAdapter(resolver=self.resolver("93.184.216.34"))
+        session = requests.Session()
+        session.mount("https://", adapter)
+
+        class Response:
+            def __init__(self, status, headers=None, url="https://docs.example.org/start"):
+                self.status_code = status
+                self.headers = headers or {}
+                self.url = url
+            def close(self): pass
+
+        responses = iter([
+            Response(302, {"Location": "/canonical"}),
+            Response(200, {}, "https://docs.example.org/canonical"),
+        ])
+        calls = []
+
+        def get(url, **kwargs):
+            calls.append((url, kwargs))
+            return next(responses)
+
+        with patch.object(session, "get", side_effect=get):
+            safe_get(
+                session,
+                "https://docs.example.org/start",
+                headers={"If-None-Match": '"old"', "Accept": "text/html"},
+            )
+
+        self.assertIn("If-None-Match", calls[0][1]["headers"])
+        self.assertNotIn("If-None-Match", calls[1][1]["headers"])
+        self.assertEqual(calls[1][1]["headers"], {"Accept": "text/html"})
+        adapter.close()
+
     def test_safe_get_rejects_cross_host_redirect(self):
         adapter = PinnedHTTPAdapter(resolver=self.resolver("93.184.216.34"))
         session = requests.Session()

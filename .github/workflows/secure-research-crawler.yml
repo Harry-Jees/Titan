@@ -12,6 +12,14 @@ on:
         required: false
         default: "600"
         type: string
+      run_mode:
+        description: "Pause this scheduled/manual cycle without crawling or indexing"
+        required: false
+        default: "run"
+        type: choice
+        options:
+          - run
+          - pause
 
 permissions:
   contents: read
@@ -84,12 +92,17 @@ jobs:
           PY
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
+      - name: Record intentional research pause
+        if: github.event_name == 'workflow_dispatch' && inputs.run_mode == 'pause'
+        run: |
+          echo "Research cycle intentionally paused. No crawler, OSINT collection or knowledge indexing was run." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Crawl public sources using DNS-pinned transport
-        if: steps.config.outputs.ready == 'true'
+        if: steps.config.outputs.ready == 'true' && inputs.run_mode != 'pause'
         run: python training/crawl_web.py
 
       - name: Summarize page crawl execution
-        if: success() && steps.config.outputs.ready == 'true'
+        if: success() && steps.config.outputs.ready == 'true' && inputs.run_mode != 'pause'
         run: |
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json
@@ -104,6 +117,7 @@ jobs:
               target = int(state.get("target_pages", 0))
               print(f"- Pages fetched: {fetched}/{target}")
               print(f"- New/changed pages: {int(state.get('new_pages', 0))}")
+              print(f"- Not modified (HTTP 304): {int(state.get('not_modified_pages', 0))}")
               print(f"- Remaining queue: {len(state.get('remaining_queue', []))}")
               print(f"- Response bytes: {int(state.get('total_bytes', 0))}")
               print(f"- Hostnames touched: {len(state.get('hosts_touched', []))}")
@@ -114,12 +128,12 @@ jobs:
 
       - name: Collect registered OSINT feeds using DNS-pinned transport
         id: osint
-        if: steps.config.outputs.ready == 'true'
+        if: steps.config.outputs.ready == 'true' && inputs.run_mode != 'pause'
         continue-on-error: true
         run: python training/fetch_osint_feeds.py
 
       - name: Summarize OSINT feed collection
-        if: always() && steps.config.outputs.ready == 'true'
+        if: always() && steps.config.outputs.ready == 'true' && inputs.run_mode != 'pause'
         env:
           OSINT_OUTCOME: ${{ steps.osint.outcome }}
         run: |
@@ -139,11 +153,11 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Index new evidence into Titan RAG
-        if: steps.config.outputs.ready == 'true'
+        if: steps.config.outputs.ready == 'true' && inputs.run_mode != 'pause'
         run: python training/push_knowledge.py
 
       - name: Explain paused ingestion setup
-        if: steps.config.outputs.ready != 'true'
+        if: steps.config.outputs.ready != 'true' && inputs.run_mode != 'pause'
         run: |
           echo "Crawler skipped. Add the TITAN_ADMIN_TOKEN repository secret to enable scheduled and manual ingestion." >> "$GITHUB_STEP_SUMMARY"
 

@@ -5,6 +5,8 @@
 - [x] RAG ingestion balances OSINT and general knowledge records.
 - [x] Optional OSINT feed failures are isolated from the main indexing pipeline.
 - [x] Research crawler work adds resumable frontier, aggregate budgets and sitemap bounds.
+- [x] Stale-page refresh uses bounded ETag/Last-Modified conditional requests; HTTP 304 refreshes timestamps without re-ingesting unchanged content.
+- [x] Transient fetch failures use bounded retries/backoff; retry delays respect the global run deadline.
 - [x] URL validation includes public-address policy, malformed URL checks, ASCII/C1 control-character rejection and budget-boundary regressions.
 - [x] CI covers Python tests, TypeScript typecheck/tests and Wrangler dry-run.
 

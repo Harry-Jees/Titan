@@ -42,6 +42,9 @@ A candidate URL is accepted only when all checks pass:
    TLS SNI/certificate validation and the HTTP Host header continue to use
    the original hostname. A new request repeats resolution; a changed DNS
    answer selects a new pinned pool.
+7. Entity validators are specific to the requested resource. If a same-host
+   redirect changes the request target, conditional headers are removed before
+   the next hop rather than being reused for a different path.
 
 The policy rejects private, loopback, link-local, multicast, reserved and
 otherwise non-global destinations. Redirects are followed manually, with
@@ -57,6 +60,9 @@ The adapter disables ambient proxies and refuses TLS verification opt-out.
 - Apply the configured request timeout and stream each response up to the
   per-response byte cap. Content-Length is an early rejection hint, not the
   only size check.
+- Retry transient connection/timeouts and HTTP 408/425/429/5xx responses at
+  most twice, using bounded exponential backoff and numeric Retry-After values
+  capped at 30 seconds. Backoff and host pacing count against the run deadline.
 - Sitemap parsing has additional hard limits: 8 MB expanded bytes, a 20:1
   gzip expansion ratio, 100,000 XML elements, nesting depth 32, 5,000
   discovered locations per sitemap and at most 500 sitemap documents per seed.
@@ -73,9 +79,13 @@ The adapter disables ambient proxies and refuses TLS verification opt-out.
   crosses the cap; the stream is then closed immediately. The maximum read
   chunk is 64 KiB, so accounting cannot silently omit bytes already received.
 - The checkpoint resumes pending URLs and refreshes previously fetched pages
-  after a configurable age. fetched_pages measures successful page fetches;
-  new_pages measures only content hashes not previously indexed. These are
-  intentionally separate so an unchanged page still counts as researched.
+  after a configurable age. When a source supplies ETag or Last-Modified,
+  subsequent refreshes use conditional GET; HTTP 304 updates the successful
+  fetch timestamp without re-extracting or re-ingesting the unchanged page.
+  Validator state is bounded to the configured queue ceiling. fetched_pages
+  measures successful page fetches (including 304); new_pages measures only
+  content hashes not previously indexed. These are intentionally separate so
+  an unchanged page still counts as researched.
 - Store canonical URL, original URL, fetch time, content hash and source
   provenance with every accepted document. Robots decisions are enforced
   before page fetches but are not yet persisted as a per-document field.

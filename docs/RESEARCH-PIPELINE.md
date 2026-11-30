@@ -11,10 +11,18 @@ fetching remains disabled.
 
 - **Daily schedule:** 16:30 UTC / 10:00 PM IST and 18:30 UTC / 12:00 AM IST.
 - **On demand:** run Actions → Titan Secure Research Crawler → Run workflow.
+- **Pause before a run:** manually dispatch with `run_mode=pause`; the workflow records the pause and skips page crawling, OSINT collection and indexing.
+- **Local pause/stop:** set `TITAN_CRAWL_PAUSE_FILE` or `TITAN_CRAWL_STOP_FILE` to a local control-file path. Creating that file stops the crawler at the next page boundary while preserving the unprocessed frontier.
+- **Active-run cancellation:** SIGINT/SIGTERM is converted into a stop request. The crawler finishes its current bounded fetch where the runner permits, then atomically replaces the checkpoint; hard runner termination can still interrupt this best-effort shutdown, so the previous checkpoint remains the recovery point.
 - **Default budget:** 600 new pages and up to 1,000 knowledge chunks per run,
   plus bounded registered OSINT feeds.
-- **Persistence:** GitHub Actions cache retains the crawler's URL/hash checkpoint
-  and public crawl corpus between runs.
+- **Retries:** transient timeouts/connections and HTTP 408/425/429/5xx are retried
+  at most twice; numeric Retry-After and exponential delays are capped at 30 seconds
+  and count against the run deadline.
+- **Persistence:** GitHub Actions cache retains the crawler's URL/hash checkpoint,
+  bounded HTTP validators and public crawl corpus between runs. Stale pages send
+  If-None-Match / If-Modified-Since when a source supplies ETag or Last-Modified;
+  HTTP 304 refreshes the checkpoint without creating a duplicate knowledge chunk.
 - **Indexing:** new text is split into bounded chunks and sent in batches of at
   most 25 to the authenticated Titan `POST /knowledge` endpoint. Titan's
   existing BGE-M3 + lexical RAG path makes indexed material retrievable during
