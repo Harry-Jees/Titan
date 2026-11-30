@@ -22,13 +22,14 @@
 
 ## 3. Slack communication
 - [x] Record approved least-privilege scope and event boundary in [SLACK.md](SLACK.md)
-- [ ] Signed Slack Events API receiver with timestamp validation
-- [ ] URL-verification challenge handling
-- [ ] Allowlist only `app_mention` and `message.im`; ignore all other event types
-- [ ] Durable event deduplication and loop prevention
-- [ ] Isolated durable Slack conversation routing into ETHER
-- [ ] Safe reply delivery through `chat.postMessage`
-- [ ] Slack integration tests and end-to-end workspace verification
+- [x] Implement signed Slack Events API receiver with timestamp validation
+- [x] Implement signed URL-verification challenge handling
+- [x] Enforce owner/workspace allowlist and accept only `app_mention` and `message.im`
+- [x] Add durable event deduplication and bot-message loop prevention
+- [x] Route into isolated durable Think sessions per Slack conversation/thread
+- [x] Add Slack `chat.postMessage` reply delivery and ambiguous-send protection
+- [ ] Run CI and Slack signature/event/recovery tests
+- [ ] Configure secrets, install the minimal-scope app, and verify end-to-end in the owner's workspace
 
 ## 4. Interface and capabilities
 - [x] Responsive Jarvis-inspired React chat interface
