@@ -7,7 +7,7 @@
 - [x] Durable Think chat sessions and streaming
 - [x] Protected agent routes with short-lived signed session tokens
 - [x] Separate Wrangler config; Titan root deployment untouched
-- [ ] Verify dependency installation, typecheck, build, and dry-run in CI
+- [x] Verify dependency installation, typecheck, build, and Wrangler dry-run in GitHub Actions
 
 ## 2. Agent core and safety
 - [x] Persistent writable session memory context
@@ -22,14 +22,16 @@
 
 ## 3. Slack communication
 - [x] Record approved least-privilege scope and event boundary in [SLACK.md](SLACK.md)
-- [x] Implement signed Slack Events API receiver with timestamp validation
-- [x] Implement signed URL-verification challenge handling
-- [x] Enforce owner/workspace allowlist and accept only `app_mention` and `message.im`
-- [x] Add durable event deduplication and bot-message loop prevention
-- [x] Route into isolated durable Think sessions per Slack conversation/thread
-- [x] Add Slack `chat.postMessage` reply delivery and ambiguous-send protection
+- [ ] Verify signed Slack Events API receiver and timestamp validation
+- [ ] Verify signed URL-verification challenge handling
+- [ ] Verify owner/workspace allowlist and only `app_mention` / `message.im`
+- [ ] Test durable event deduplication and bot-message loop prevention
+- [ ] Test isolated durable Think sessions per Slack conversation/thread
+- [ ] Test Slack `chat.postMessage` replies and ambiguous-send protection
 - [ ] Run CI and Slack signature/event/recovery tests
 - [ ] Configure secrets, install the minimal-scope app, and verify end-to-end in the owner's workspace
+
+Implementation note: the signed webhook, event filtering, durable fiber admission, conversation routing, and reply-delivery code are present on this branch. Keep these verification items open until the owner workspace tests pass.
 
 ## 4. Interface and capabilities
 - [x] Responsive Jarvis-inspired React chat interface
