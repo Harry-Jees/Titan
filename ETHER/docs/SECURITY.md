@@ -26,3 +26,12 @@ ETHER records tool execution start, completion, or failure in the agent's Durabl
 
 
 The emergency STOP blocks new tool executions across ETHER sessions until the owner explicitly resumes it. It does not currently guarantee cancellation of text generation already in progress; it is a tool-execution safety gate, not a full runtime kill switch.
+
+
+## Slack webhook boundary
+
+The Slack Events API receiver verifies the raw request body using HMAC-SHA256 and rejects timestamps outside a five-minute window before parsing payloads. It accepts only the configured workspace and owner user ID, with an optional app ID check, and only processes `app_mention` and `message.im`. It ignores bot-authored events and message subtypes.
+
+Accepted events are deduplicated by Slack event ID and admitted to a durable fiber. Each Slack conversation is routed to a separate Think session. Inbound text and generated reply text are stored temporarily in the inbox Durable Object while pending and cleared at terminal status; they are not copied into the tool audit table. If a send attempt has an ambiguous network result, delivery is marked uncertain and is not automatically repeated to avoid duplicate messages.
+
+Slack is not configured until the required secrets and owner/workspace IDs are supplied as Worker configuration. The webhook is not considered operational until signed events and reply delivery are verified in the owner's workspace.
