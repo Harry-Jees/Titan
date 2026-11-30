@@ -1,6 +1,5 @@
 import { routeAgentRequest, type FiberRecoveryContext } from "agents";
 import { Think, type Session } from "@cloudflare/think";
-import { createAI } from "agents/models/ai-sdk";
 import { tool } from "ai";
 import { z } from "zod";
 
@@ -40,9 +39,7 @@ type SlackEventRow = {
 
 export class EtherAgent extends Think<Env> {
   getModel() {
-    return createAI({ binding: this.env.AI })(
-      this.env.ETHER_MODEL || "@cf/zai-org/glm-4.7-flash",
-    );
+    return this.env.ETHER_MODEL || "@cf/zai-org/glm-4.7-flash";
   }
 
   configureSession(session: Session) {
@@ -82,7 +79,7 @@ export class EtherAgent extends Think<Env> {
 
   async getEmergencyStop() {
     this.ensureControlTable();
-    const rows = this.sql`SELECT stopped FROM ether_control WHERE id = 'global' LIMIT 1`.toArray() as Array<{ stopped: number }>;
+    const rows = this.sql`SELECT stopped FROM ether_control WHERE id = 'global' LIMIT 1` as Array<{ stopped: number }>;
     return { stopped: rows[0]?.stopped === 1 };
   }
 
@@ -118,7 +115,7 @@ export class EtherAgent extends Think<Env> {
     this.ensureSlackEventTable();
     const rows = this.sql`SELECT event_id, team_id, event_type, channel_id, user_id,
       message_ts, thread_ts, text, status, reply_text FROM ether_slack_events
-      WHERE event_id = ${eventId} LIMIT 1`.toArray() as SlackEventRow[];
+      WHERE event_id = ${eventId} LIMIT 1` as SlackEventRow[];
     const event = rows[0];
     if (!event || ["delivered", "failed", "delivery_uncertain"].includes(event.status)) return;
     if (event.status === "sending") {
@@ -150,13 +147,11 @@ export class EtherAgent extends Think<Env> {
       const previous = await conversation.getMessages();
       reply = findAssistantReplyAfter(previous, messageId);
       if (!reply) {
-        const turn = await conversation.runTurn({
-          mode: "wait",
-          input: { id: messageId, role: "user", parts: [{ type: "text", text: prompt }] },
-        });
+        const turn = await conversation.saveMessages([
+          { id: messageId, role: "user", parts: [{ type: "text", text: prompt }] },
+        ]);
         if (turn.status !== "completed") throw new Error("Slack conversation turn did not complete");
-        reply = extractAssistantText(turn.message?.parts || []);
-        if (!reply) reply = findAssistantReplyAfter(await conversation.getMessages(), messageId);
+        reply = findAssistantReplyAfter(await conversation.getMessages(), messageId);
       }
       if (!reply) throw new Error("ETHER returned no text for the Slack reply");
       this.sql`UPDATE ether_slack_events SET status = 'ready', reply_text = ${reply},
@@ -218,14 +213,14 @@ export class EtherAgent extends Think<Env> {
     )`;
   }
 
-  private auditTool(name: string, execute: (input: any) => Promise<any>) {
-    return async (input: any) => {
+  private auditTool(name: string, execute: (input: any, options: any) => Promise<any>) {
+    return async (input: any, options: any) => {
       await this.assertNotStopped();
       this.ensureAuditTable();
       const id = crypto.randomUUID();
       this.sql`INSERT INTO ether_tool_audit (id, tool, status) VALUES (${id}, ${name}, 'running')`;
       try {
-        const result = await execute(input);
+        const result = await execute(input, options);
         this.sql`UPDATE ether_tool_audit SET status = 'completed', completed_at = datetime('now') WHERE id = ${id}`;
         return result;
       } catch (error) {
@@ -258,7 +253,7 @@ export class EtherAgent extends Think<Env> {
         execute: async ({ query }) => {
           this.ensureMemoryTable();
           const pattern = `%${query.slice(0, 300)}%`;
-          const rows = this.sql`SELECT id, content, created_at FROM ether_memories WHERE content LIKE ${pattern} ORDER BY created_at DESC LIMIT 10`.toArray() as MemoryRow[];
+          const rows = this.sql`SELECT id, content, created_at FROM ether_memories WHERE content LIKE ${pattern} ORDER BY created_at DESC LIMIT 10` as MemoryRow[];
           return { memories: rows };
         },
       }),
@@ -267,7 +262,7 @@ export class EtherAgent extends Think<Env> {
         inputSchema: z.object({}),
         execute: async () => {
           this.ensureMemoryTable();
-          const rows = this.sql`SELECT id, content, created_at FROM ether_memories ORDER BY created_at DESC LIMIT 50`.toArray() as MemoryRow[];
+          const rows = this.sql`SELECT id, content, created_at FROM ether_memories ORDER BY created_at DESC LIMIT 50` as MemoryRow[];
           return { memories: rows };
         },
       }),
@@ -285,7 +280,7 @@ export class EtherAgent extends Think<Env> {
         inputSchema: z.object({}),
         execute: async () => {
           this.ensureAuditTable();
-          return { activity: this.sql`SELECT tool, status, created_at, completed_at FROM ether_tool_audit ORDER BY created_at DESC LIMIT 30`.toArray() };
+          return { activity: this.sql`SELECT tool, status, created_at, completed_at FROM ether_tool_audit ORDER BY created_at DESC LIMIT 30` };
         },
       }),
       search_web: tool({
@@ -327,7 +322,7 @@ export class EtherAgent extends Think<Env> {
       }),
     };
     return Object.fromEntries(Object.entries(tools).map(([name, definition]) => {
-      const item = definition as { execute?: (input: any) => Promise<any> };
+      const item = definition as unknown as { execute?: (input: any, options: any) => Promise<any> };
       return [name, item.execute ? { ...definition, execute: this.auditTool(name, item.execute) } : definition];
     })) as typeof tools;
   }
@@ -416,7 +411,10 @@ async function verifySessionToken(token: string | null, secret: string): Promise
         payload.iat > now + 30 || payload.iat < now - 15 * 60 ||
         payload.exp <= now || payload.exp > payload.iat + 15 * 60) return false;
     const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
-    return crypto.subtle.verify("HMAC", key, fromBase64Url(parts[2]), new TextEncoder().encode(`${parts[0]}.${parts[1]}`));
+    const signatureBytes = fromBase64Url(parts[2]);
+    const signatureBuffer = new ArrayBuffer(signatureBytes.byteLength);
+    new Uint8Array(signatureBuffer).set(signatureBytes);
+    return crypto.subtle.verify("HMAC", key, signatureBuffer, new TextEncoder().encode(`${parts[0]}.${parts[1]}`));
   } catch {
     return false;
   }
