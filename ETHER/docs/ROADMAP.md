@@ -28,6 +28,7 @@
 - [ ] Test durable event deduplication and bot-message loop prevention
 - [ ] Test isolated durable Think sessions per Slack conversation/thread
 - [x] Handle explicit Slack HTTP 429 responses with bounded Retry-After and owner-triggered retry
+- [x] Unit-test Retry-After parsing, fallback, and delay bounds
 - [ ] Test Slack `chat.postMessage` replies and ambiguous-send protection
 - [ ] Run CI and Slack signature/event/recovery tests
 - [ ] Configure secrets, install the minimal-scope app, and verify end-to-end in the owner's workspace
