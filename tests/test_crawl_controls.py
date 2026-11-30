@@ -226,5 +226,35 @@ class CrawlerControlTests(unittest.TestCase):
             self.assertEqual(crawler._load_checkpoint(state_path), {})
 
 
+    def test_atomic_checkpoint_recovery_restores_frontier_and_deduplication_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "state.json"
+            temporary_path = state_path.with_name(state_path.name + ".tmp")
+            now = 200_000.0
+            pending = "https://example.org/pending"
+            seen = "https://example.org/already-fetched"
+            recovered_snapshot = {
+                "seen_urls": [seen],
+                "seen_hashes": ["a" * 64],
+                "last_crawled_at": {seen: now},
+                "remaining_queue": [pending],
+                "http_validators": {},
+            }
+            state_path.write_text("{interrupted-before-rename", encoding="utf-8")
+            temporary_path.write_text(json.dumps(recovered_snapshot), encoding="utf-8")
+
+            recovered = crawler._load_checkpoint(state_path)
+            frontier = crawler.build_frontier(
+                [seen, "https://example.org/new"],
+                recovered,
+                now=now,
+                refresh_interval_seconds=86_400,
+                max_queue_size=10,
+            )
+
+            self.assertEqual(recovered["seen_hashes"], ["a" * 64])
+            self.assertEqual(list(frontier), [pending, "https://example.org/new"])
+
+
 if __name__ == "__main__":
     unittest.main()
