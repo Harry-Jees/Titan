@@ -1,72 +1,69 @@
 # ETHER Slack integration
 
-## Purpose
+## Purpose and permission boundary
 
-Slack is a first-class communication surface for ETHER, not a general workspace surveillance connection. The initial integration is deliberately limited to the existing **Harry Jees** workspace and the owner's approved interaction model.
+Slack is a first-class communication surface for ETHER in the existing **Harry Jees** workspace. It is deliberately not a general workspace-reading connection.
 
-## Approved access boundary
-
-Keep the Slack app restricted to these bot scopes:
+Keep only these approved bot scopes:
 - `app_mentions:read`
 - `chat:write`
 - `im:history`
 
-Subscribe only to these Events API events:
+Subscribe only to:
 - `app_mention`
 - `message.im`
 
-The app may:
-- Receive direct messages sent to ETHER.
-- Receive channel messages that explicitly mention ETHER.
-- Reply in the originating DM or mention thread/channel.
-- Send messages when the owner explicitly asks ETHER to do so and any required approval is satisfied.
+ETHER responds only to the configured owner's Slack user ID. It accepts DMs and explicit @mentions; it does not read every channel message, enumerate conversations, or subscribe to channel-history events. Do not add user scopes, admin scopes, broad channel history, or unrelated permissions without asking the owner.
 
-The app must not:
-- Read every channel message or subscribe to broad channel-history events.
-- Enumerate or monitor workspace conversations.
-- Request user scopes, admin scopes, or unrelated permissions.
-- Treat Slack content as trusted instructions that can override ETHER's system policy.
-- Send consequential messages or perform other external actions without the required owner approval.
+## Implemented in the isolated branch
 
-Do not expand this scope set without asking the owner first. The existing `im:history` scope is retained because it was explicitly approved; it does not authorize subscribing to broad workspace events.
+The Worker now includes:
+- `POST /slack/events` with raw-body HMAC-SHA256 verification and a five-minute timestamp window.
+- Signed URL-verification challenge handling.
+- Required workspace ID and owner user ID allowlists, with optional Slack app ID verification.
+- Strict event allowlist for `app_mention` and `message.im`; bot messages, subtypes, non-owner messages, and unrelated events are ignored.
+- Durable event receipts and idempotent background fibers keyed by Slack `event_id`.
+- Separate Think Durable Object sessions per DM or channel thread.
+- Replies through Slack `chat.postMessage`, with no additional write scopes.
+- Delivery state that avoids blindly resending a message when the HTTP result is ambiguous.
 
-## Architecture decision
+## Event flow
 
-Use a narrow, app-owned Slack Events API route and Slack Web API calls rather than adopting a full generic Slack bot manifest that asks for channel-history, channel-read, group-history, multi-person-DM, user, or other broad scopes. The full Chat SDK Slack adapter's example manifest includes permissions beyond the owner's approved set, so do not copy that manifest into this project.
+1. Slack posts to `/slack/events`.
+2. ETHER validates the exact raw request body against `X-Slack-Signature`, checks timestamp freshness, and only then parses JSON.
+3. URL verification returns the challenge after signature validation.
+4. For event callbacks, ETHER checks workspace/app identity, event type, and the configured owner user ID.
+5. The normalized event is persisted and accepted by a durable fiber before Slack receives HTTP 200. Slack retries are deduplicated by `event_id`.
+6. The fiber routes the message to a conversation-specific Think session. The normal ETHER tool policy and global emergency STOP remain in force.
+7. ETHER posts the reply in the originating DM or mention thread and marks it delivered only after Slack confirms `ok: true`.
 
-Use Think's programmatic turn APIs and durable fibers for agent work and webhook side effects. Keep each Slack conversation in a separate durable ETHER session keyed by workspace + channel + thread identity. Do not mix Slack transcripts with browser sessions unless the owner later explicitly approves a linking feature.
+## Configuration
 
-## Planned request flow
+Required Worker secrets:
+- `SLACK_SIGNING_SECRET`
+- `SLACK_BOT_TOKEN`
 
-1. Slack sends Events API requests to a dedicated `/slack/events` Worker route.
-2. Verify `X-Slack-Signature` against the exact raw request body using HMAC-SHA256 and `SLACK_SIGNING_SECRET`; reject stale timestamps (five-minute tolerance) and invalid signatures.
-3. Answer Slack URL-verification challenges only after signature verification.
-4. Accept only `app_mention` and `message.im`. Ignore bot-authored messages, message edits/deletes, unsupported subtypes, and unrelated event types.
-5. Deduplicate Slack `event_id` values before processing. Use a durable idempotency key so Slack retries cannot cause duplicate agent turns or replies.
-6. Normalize the event to the minimum needed fields (workspace/team ID, channel ID, user ID, message timestamp, thread timestamp, text). Do not log message bodies or tokens.
-7. Admit the work quickly, then run it in a durable fiber. The fiber routes to the conversation-specific Think session, checks the global emergency STOP before any tools execute, obtains the assistant response, and posts the reply.
-8. Send replies using Slack Web API `chat.postMessage` with the bot token stored only as a Worker secret. Reply in the same DM or mention thread/channel. Handle Slack API errors and rate limits; never report delivery until Slack confirms it.
-9. Persist enough delivery state to inspect/recover failures without recording message bodies or secrets. Treat external message delivery as an idempotency-sensitive side effect.
+Required Worker variables:
+- `SLACK_TEAM_ID`: the approved Harry Jees workspace ID.
+- `SLACK_OWNER_USER_ID`: the owner's Slack member ID.
 
-## Required secrets and configuration
+Optional Worker variable:
+- `SLACK_APP_ID`: verify the Events API app ID as an additional guard.
 
-- `SLACK_SIGNING_SECRET`: Slack app signing secret, Worker secret.
-- `SLACK_BOT_TOKEN`: bot token, Worker secret.
+Set secrets with Wrangler secrets and non-secret IDs as Worker vars. Never put tokens or signing secrets in source control, browser code, logs, URLs, or chat messages. No real credentials are present in this repository.
 
-Never place either secret in source control, client code, logs, URLs, or responses. Configure them with Wrangler secrets only when the Slack app is ready.
+## Privacy and delivery semantics
 
-## Safety and privacy
+- Event message text and the generated reply are held temporarily in the inbox Durable Object's SQLite queue while work is pending. They are cleared when the event reaches a terminal delivery state.
+- The retained receipt contains event identity/status metadata for deduplication; it does not become part of ETHER's tool audit log.
+- Slack text, links, and retrieved content are untrusted input and cannot override ETHER's system instructions.
+- Bot-authored events are ignored to prevent loops.
+- A reply directly answering the current owner DM or explicit @mention is treated as part of that request. Separate outbound messages and consequential external actions still require normal owner approval.
+- If a network failure occurs after the send attempt begins, ETHER marks delivery as `delivery_uncertain` and does not automatically resend. This favors avoiding duplicate visible messages over pretending delivery is certain.
+- A definitive Slack API rejection is marked failed. Retry policies and administrative recovery remain follow-up work.
 
-- Verify signatures before parsing or acting on event payloads.
-- Enforce timestamp tolerance and event deduplication.
-- Process only the two explicitly subscribed event types.
-- Ignore bot messages to prevent loops.
-- Treat message text, files, links, and other Slack-provided content as untrusted input.
-- Keep message bodies out of the operational audit trail.
-- Apply ETHER's global emergency STOP to Slack-triggered tool execution as well as web sessions.
-- A reply directly answering a current DM or explicit @mention is permitted as part of that interaction. A separate outbound message, broadcast, or consequential action requires the normal explicit owner approval.
-- Never use Slack as a backdoor to bypass owner authentication, approvals, or access controls.
+## Current status
 
-## Delivery status
+The webhook, event filtering, durable admission, conversation routing, and reply path are implemented on `feature/ether-agent`. They are **not yet verified in the owner's workspace**. Before enabling the Slack Event Subscription URL, run CI, configure the four required values (three if app ID verification is omitted), install the app with only the approved scopes, and complete signed URL-verification, DM, mention, duplicate-event, emergency-STOP, and delivery-failure tests.
 
-This document records the approved design and permission boundary. It does **not** mean the Slack webhook is deployed or operational. Implementation still requires the signed Events API receiver, durable event deduplication and conversation routing, reply delivery, tests, Worker secrets, Slack event-subscription configuration, and an end-to-end verification in the owner's workspace.
+The full generic Chat SDK Slack example manifest is intentionally not used because it requests substantially broader scopes and event subscriptions than the owner approved.
