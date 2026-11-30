@@ -1,21 +1,15 @@
 # ETHER
 
-ETHER is an autonomous personal agent hosted on Cloudflare. It lives in this folder as an independent Worker project inside the Titan repository. Titan's root Worker and deployment configuration are not modified.
+ETHER is a personal autonomous agent hosted on Cloudflare. It lives in this folder as an independent Worker project inside the Titan repository. Titan's root Worker and deployment configuration are not modified.
 
-## Stack
-- Cloudflare Workers + Durable Objects
-- Cloudflare Agents SDK and the experimental Think harness
-- Workers AI for inference
-- TypeScript
-
-## Included capabilities
-- Durable Think chat sessions and streaming
-- Workers AI model binding (default: GLM 4.7 Flash)
-- Persistent SQLite-backed personal memory tools
-- Read-only public web search tool
-- Current-time tool
-- Bearer-token protection for agent routes
-- GitHub Actions typecheck and Wrangler dry-run
+## Included
+- Think-powered durable chat with streaming and SQLite session history
+- Workers AI inference (default model: GLM 4.7 Flash)
+- Persistent writable session memory plus explicit save/recall tools
+- Read-only public web search and current-time tools
+- React chat interface with a short-lived session-token exchange
+- Private access key never placed in the WebSocket URL
+- GitHub Actions typecheck, Vite build, and Wrangler dry-run
 
 ## Local setup
 
@@ -27,14 +21,14 @@ npm install
 cp .dev.vars.example .dev.vars
 ```
 
-Set a long random `ETHER_ACCESS_TOKEN` in `.dev.vars`, then run:
+Set a long random `ETHER_ACCESS_TOKEN` in `.dev.vars`, then:
 
 ```bash
 npm run typecheck
 npm run dev
 ```
 
-The chat route is `/agents/ether-agent/<session-name>`. Send the bearer token in the Authorization header. The public `/health` endpoint does not expose secrets.
+Open the local Vite URL. Enter the access key to exchange it for a 15-minute signed session token. The key is not stored by the browser. Each browser tab uses its own named agent session.
 
 ## Deploy
 
@@ -45,10 +39,8 @@ npx wrangler secret put ETHER_ACCESS_TOKEN
 npm run deploy
 ```
 
-Do not deploy until the account's Workers AI model availability, Durable Object migration, access-token setup, and usage budget have been checked. No deployment is performed by CI.
+Before deployment, verify model availability and account usage limits. CI does not deploy. No production deployment is implied.
 
 ## Security boundary
 
-The current web tool performs public search only; it does not open arbitrary URLs or take actions on third-party services. Memory is written only when the user explicitly asks ETHER to remember something. External side effects require a separate approval layer before any such tools are introduced.
-
-See [docs/SECURITY.md](docs/SECURITY.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
+The current web tool performs public search only; it does not open arbitrary URLs or take actions on third-party services. Memory is written only when the user explicitly asks ETHER to remember something. See [docs/SECURITY.md](docs/SECURITY.md).
