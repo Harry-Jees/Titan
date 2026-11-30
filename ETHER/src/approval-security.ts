@@ -7,3 +7,7 @@ export function normalizeApprovalRequest(action: string, summary: string): { act
       /[\u0000-\u001f\u007f]/.test(cleanSummary)) return null;
   return { action: cleanAction, summary: cleanSummary };
 }
+
+export function canResolveApproval(status: string, expiresAt: number, now: number): boolean {
+  return status === "pending" && Number.isFinite(expiresAt) && expiresAt > now;
+}
