@@ -15,7 +15,7 @@ ETHER is a personal autonomous agent hosted on Cloudflare. It lives in this fold
 
 ## Slack integration
 
-Slack is a planned first-class communication surface for ETHER. The approved design is limited to DMs and explicit @mentions in the existing Harry Jees workspace, with no broad channel reading. See [docs/SLACK.md](docs/SLACK.md) for the exact approved scopes, event subscriptions, security design, and implementation status. The integration is not yet deployed or operational.
+Slack has an initial Worker implementation on this branch: signed Events API ingress, owner/workspace filtering, durable event deduplication, isolated conversations, and reply delivery. It is not yet configured or verified in the owner's workspace. The approved scope remains limited to DMs and explicit @mentions. See [docs/SLACK.md](docs/SLACK.md).
 
 ## Local setup
 
