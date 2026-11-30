@@ -26,6 +26,7 @@ The Worker now includes:
 - Separate Think Durable Object sessions per DM or channel thread.
 - Replies through Slack `chat.postMessage`, with no additional write scopes.
 - Delivery state that avoids blindly resending a message when the HTTP result is ambiguous.
+- A `slack_activity` tool that exposes recent delivery status metadata without message text.
 
 ## Event flow
 
