@@ -38,6 +38,26 @@ type SlackEventRow = {
 };
 
 export class EtherAgent extends Think<Env> {
+  // Think exposes workspace tools by default. Keep only ETHER's explicit,
+  // audited tools and the writable memory-context tools.
+  includeMcpTools = false;
+
+  beforeTurn() {
+    return {
+      activeTools: [
+        "current_time",
+        "remember",
+        "recall_memory",
+        "list_memories",
+        "forget_memory",
+        "recent_activity",
+        "search_web",
+        "set_context",
+        "search_context",
+      ],
+    };
+  }
+
   getModel() {
     return this.env.ETHER_MODEL || "@cf/zai-org/glm-4.7-flash";
   }
