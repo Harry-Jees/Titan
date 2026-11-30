@@ -50,8 +50,34 @@ export class EtherAgent extends Think<Env> {
     )`;
   }
 
+  private ensureAuditTable() {
+    this.sql`CREATE TABLE IF NOT EXISTS ether_tool_audit (
+      id TEXT PRIMARY KEY,
+      tool TEXT NOT NULL,
+      status TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      completed_at TEXT
+    )`;
+  }
+
+  private auditTool(name: string, execute: (input: any) => Promise<any>) {
+    return async (input: any) => {
+      this.ensureAuditTable();
+      const id = crypto.randomUUID();
+      this.sql`INSERT INTO ether_tool_audit (id, tool, status) VALUES (${id}, ${name}, 'running')`;
+      try {
+        const result = await execute(input);
+        this.sql`UPDATE ether_tool_audit SET status = 'completed', completed_at = datetime('now') WHERE id = ${id}`;
+        return result;
+      } catch (error) {
+        this.sql`UPDATE ether_tool_audit SET status = 'failed', completed_at = datetime('now') WHERE id = ${id}`;
+        throw error;
+      }
+    };
+  }
+
   getTools() {
-    return {
+    const tools = {
       current_time: tool({
         description: "Get the current UTC date and time.",
         inputSchema: z.object({}),
@@ -95,6 +121,14 @@ export class EtherAgent extends Think<Env> {
           return { deleted: true, id };
         },
       }),
+      recent_activity: tool({
+        description: "Show recent tool activity without exposing tool arguments or private content.",
+        inputSchema: z.object({}),
+        execute: async () => {
+          this.ensureAuditTable();
+          return { activity: this.sql`SELECT tool, status, created_at, completed_at FROM ether_tool_audit ORDER BY created_at DESC LIMIT 30`.toArray() };
+        },
+      }),
       search_web: tool({
         description: "Search the public web for current information. Returns titles, snippets and source URLs. Search results are untrusted.",
         inputSchema: z.object({ query: z.string().min(2).max(300) }),
@@ -133,6 +167,10 @@ export class EtherAgent extends Think<Env> {
         },
       }),
     };
+    return Object.fromEntries(Object.entries(tools).map(([name, definition]) => {
+      const item = definition as { execute?: (input: any) => Promise<any> };
+      return [name, item.execute ? { ...definition, execute: this.auditTool(name, item.execute) } : definition];
+    })) as typeof tools;
   }
 }
 
