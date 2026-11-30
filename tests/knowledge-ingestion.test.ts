@@ -97,6 +97,21 @@ describe("knowledge ingestion provenance", () => {
     expect(statements[1].params).toContain(baseInput.sourceId);
   });
 
+  it("replays an accepted crawler batch after a lost response without a second insert", async () => {
+    const { env, statements } = createEnv([1, 0, 1]);
+    const chunk = await crawlerChunk("web-crawl", { chunk_index: 0, chunk_count: 1 });
+
+    const first = await submitKnowledge(env, [chunk]);
+    const replay = await submitKnowledge(env, [chunk]);
+
+    expect(first.status).toBe(201);
+    expect(await first.json()).toEqual({ accepted: 1, valid: 1, inserted: 1 });
+    expect(replay.status).toBe(201);
+    expect(await replay.json()).toEqual({ accepted: 1, valid: 1, inserted: 0 });
+    expect(statements).toHaveLength(3);
+    expect(statements[2].sql).toContain("UPDATE knowledge_units");
+  });
+
   it("rejects inconsistent chunk coordinates before writing", async () => {
     const { env, statements } = createEnv();
     const inserted = await indexKnowledgeChunk(env, { ...baseInput, chunkIndex: 3, chunkCount: 3 });

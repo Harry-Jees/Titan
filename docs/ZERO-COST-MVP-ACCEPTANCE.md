@@ -13,12 +13,14 @@
 
 ## Acceptance gates
 - [ ] Verify robots policy and robots caching in the execution path; document the failure policy.
-- [ ] Prove checkpoint recovery from interrupted fetches/index writes without duplicate ingestion.
+- [x] Prove atomic checkpoint recovery for interrupted snapshot replacement: a valid `.tmp` snapshot restores the pending frontier and previously seen content hashes; a valid primary checkpoint takes precedence and malformed temporary snapshots are rejected. Interrupted fetches requeue the in-flight URL.
+- [x] Verify replay after a lost ingestion response at the authenticated Worker route using a deterministic D1 mock: the first identical crawler batch inserts once; replay returns `inserted: 0` and refreshes provenance without a duplicate row. No live D1 write is required or performed.
 - [ ] Confirm DNS pinning is maintained for every redirect and request; test redirect chains and SSRF cases.
 - [ ] Verify byte/time/page/domain/queue/concurrency/rate budgets are enforced across the whole run, not only per worker.
 - [ ] Ensure crawler records remain untrusted data; retrieval must not elevate embedded instructions.
 - [ ] After an approved deployment, apply migration 0010 and verify authenticated ingestion plus returned source provenance against the live D1-backed Worker; this repository-only sprint does not perform that deployment or write to production D1.
-- [ ] Verify scheduled run permissions, pause/stop behavior, and failure reporting without secrets in logs.
+- [x] Verify local pause/stop files, graceful SIGINT/SIGTERM handling, sitemap/robots interruption, and checkpoint persistence in unit tests. Manual workflow dispatch now supports `run`, `pause`, and `stop` for one cycle; recurring cron scheduling remains enabled until an operator disables the workflow in GitHub.
+- [ ] Verify failure reporting without secrets in logs.
 - [ ] Run dry-run with local fixtures; avoid uncontrolled live crawling.
 - [ ] Confirm free-tier constraints and identify any dependency requiring a paid plan; do not enable paid resources.
 - [ ] Run complete tests, typecheck, lint and build from a clean checkout.

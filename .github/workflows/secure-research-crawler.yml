@@ -13,13 +13,14 @@ on:
         default: "600"
         type: string
       run_mode:
-        description: "Pause this scheduled/manual cycle without crawling or indexing"
+        description: "Choose whether this manual research cycle runs, pauses or stops"
         required: false
         default: "run"
         type: choice
         options:
           - run
           - pause
+          - stop
 
 permissions:
   contents: read
@@ -34,6 +35,7 @@ jobs:
     timeout-minutes: 55
     env:
       TITAN_PAGE_TARGET: ${{ inputs.page_target || '600' }}
+      TITAN_RUN_MODE: ${{ inputs.run_mode || 'run' }}
       TITAN_FETCH_TIMEOUT: "20"
       TITAN_PER_HOST_DELAY: "1"
       TITAN_MAX_PAGE_BYTES: "4000000"
@@ -97,12 +99,17 @@ jobs:
         run: |
           echo "Research cycle intentionally paused. No crawler, OSINT collection or knowledge indexing was run." >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Record intentional research stop
+        if: github.event_name == 'workflow_dispatch' && inputs.run_mode == 'stop'
+        run: |
+          echo "Research cycle intentionally stopped. No crawler, OSINT collection or knowledge indexing was run." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Crawl public sources using DNS-pinned transport
-        if: steps.config.outputs.ready == 'true' && inputs.run_mode != 'pause'
+        if: steps.config.outputs.ready == 'true' && env.TITAN_RUN_MODE == 'run'
         run: python training/crawl_web.py
 
       - name: Summarize page crawl execution
-        if: success() && steps.config.outputs.ready == 'true' && inputs.run_mode != 'pause'
+        if: success() && steps.config.outputs.ready == 'true' && env.TITAN_RUN_MODE == 'run'
         run: |
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json
@@ -128,12 +135,12 @@ jobs:
 
       - name: Collect registered OSINT feeds using DNS-pinned transport
         id: osint
-        if: steps.config.outputs.ready == 'true' && inputs.run_mode != 'pause'
+        if: steps.config.outputs.ready == 'true' && env.TITAN_RUN_MODE == 'run'
         continue-on-error: true
         run: python training/fetch_osint_feeds.py
 
       - name: Summarize OSINT feed collection
-        if: always() && steps.config.outputs.ready == 'true' && inputs.run_mode != 'pause'
+        if: always() && steps.config.outputs.ready == 'true' && env.TITAN_RUN_MODE == 'run'
         env:
           OSINT_OUTCOME: ${{ steps.osint.outcome }}
         run: |
@@ -153,11 +160,11 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Index new evidence into Titan RAG
-        if: steps.config.outputs.ready == 'true' && inputs.run_mode != 'pause'
+        if: steps.config.outputs.ready == 'true' && env.TITAN_RUN_MODE == 'run'
         run: python training/push_knowledge.py
 
       - name: Explain paused ingestion setup
-        if: steps.config.outputs.ready != 'true' && inputs.run_mode != 'pause'
+        if: steps.config.outputs.ready != 'true' && env.TITAN_RUN_MODE == 'run'
         run: |
           echo "Crawler skipped. Add the TITAN_ADMIN_TOKEN repository secret to enable scheduled and manual ingestion." >> "$GITHUB_STEP_SUMMARY"
 
