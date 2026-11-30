@@ -27,5 +27,7 @@ jobs:
         run: npm install --no-audit --no-fund
       - name: Typecheck
         run: npm run typecheck
+      - name: Build UI and Worker
+        run: npm run build
       - name: Wrangler dry run
-        run: npx wrangler deploy --dry-run --outdir=dist
+        run: npx wrangler deploy --dry-run --outdir=deploy-output
