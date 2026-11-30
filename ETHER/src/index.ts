@@ -50,6 +50,33 @@ export class EtherAgent extends Think<Env> {
     )`;
   }
 
+  private ensureControlTable() {
+    this.sql`CREATE TABLE IF NOT EXISTS ether_control (
+      id TEXT PRIMARY KEY,
+      stopped INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`;
+  }
+
+  async setEmergencyStop(stopped: boolean) {
+    this.ensureControlTable();
+    this.sql`INSERT INTO ether_control (id, stopped) VALUES ('global', ${stopped ? 1 : 0})
+      ON CONFLICT(id) DO UPDATE SET stopped = excluded.stopped, updated_at = datetime('now')`;
+    return { stopped };
+  }
+
+  async getEmergencyStop() {
+    this.ensureControlTable();
+    const rows = this.sql`SELECT stopped FROM ether_control WHERE id = 'global' LIMIT 1`.toArray() as Array<{ stopped: number }>;
+    return { stopped: rows[0]?.stopped === 1 };
+  }
+
+  private async assertNotStopped() {
+    const control = this.env.ETHER_AGENT.get(this.env.ETHER_AGENT.idFromName("ether-control-plane"));
+    const state = await control.getEmergencyStop();
+    if (state.stopped) throw new Error("ETHER emergency STOP is active. Tool execution is disabled until the owner resumes it.");
+  }
+
   private ensureAuditTable() {
     this.sql`CREATE TABLE IF NOT EXISTS ether_tool_audit (
       id TEXT PRIMARY KEY,
@@ -62,6 +89,7 @@ export class EtherAgent extends Think<Env> {
 
   private auditTool(name: string, execute: (input: any) => Promise<any>) {
     return async (input: any) => {
+      await this.assertNotStopped();
       this.ensureAuditTable();
       const id = crypto.randomUUID();
       this.sql`INSERT INTO ether_tool_audit (id, tool, status) VALUES (${id}, ${name}, 'running')`;
@@ -236,6 +264,12 @@ export default {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/health") {
       return json({ name: "ETHER", status: "online", runtime: "cloudflare-workers", agent: "think" });
+    }
+    if (request.method === "POST" && ["/control/stop", "/control/resume", "/control/status"].includes(url.pathname)) {
+      if (!(await authorized(request, env))) return json({ error: "Invalid access key" }, 401);
+      const control = env.ETHER_AGENT.get(env.ETHER_AGENT.idFromName("ether-control-plane"));
+      if (url.pathname === "/control/status") return json(await control.getEmergencyStop());
+      return json(await control.setEmergencyStop(url.pathname === "/control/stop"));
     }
     if (request.method === "POST" && url.pathname === "/auth/session") {
       if (!(await authorized(request, env))) return json({ error: "Invalid access key" }, 401);
