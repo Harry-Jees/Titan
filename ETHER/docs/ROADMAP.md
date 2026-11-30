@@ -16,7 +16,7 @@
 - [x] Read-only public web search tool
 - [x] Privacy-preserving tool audit trail (tool name, status, timestamps only)
 - [x] Owner-controlled global emergency STOP for tool execution
-- [ ] Approval queue and durable approval records for consequential actions
+- [ ] Test approval creation, expiry, owner-only decisions, and immutable decision handling (implementation is present)
 - [ ] Memory edit/export and richer semantic retrieval
 - [ ] Rate limits, token rotation/revocation, and cancellation tests
 
