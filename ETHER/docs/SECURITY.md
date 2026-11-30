@@ -16,3 +16,8 @@
 This is a single-owner access layer, not a full identity platform. Before real personal use, ETHER needs per-device identity, key rotation/revocation, rate limits, audit events, approval records, emergency STOP, and security tests.
 
 No shell, arbitrary browser, email, payment, or account-control capability is enabled in this milestone.
+
+
+## Tool activity audit
+
+ETHER records tool execution start, completion, or failure in the agent's Durable Object SQLite database. The audit table stores the tool name, status, and timestamps only; it deliberately does not store tool arguments, prompts, memory contents, or returned data. The `recent_activity` tool exposes the latest 30 entries to the authenticated agent session. This is an operational trace, not a tamper-proof compliance log.
