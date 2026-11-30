@@ -51,6 +51,7 @@ export class EtherAgent extends Think<Env> {
         "forget_memory",
         "recent_activity",
         "slack_activity",
+        "retry_slack_event",
         "request_approval",
         "list_approvals",
         "search_web",
@@ -154,12 +155,55 @@ export class EtherAgent extends Think<Env> {
       event_id TEXT PRIMARY KEY, team_id TEXT NOT NULL, event_type TEXT NOT NULL,
       channel_id TEXT NOT NULL, user_id TEXT NOT NULL, message_ts TEXT NOT NULL,
       thread_ts TEXT, text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
-      reply_text TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      reply_text TEXT, retry_count INTEGER NOT NULL DEFAULT 0,
+      retry_after_at INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     )`;
   }
+  private ensureSlackRetryColumns() {
+    const columns = this.sql`PRAGMA table_info(ether_slack_events)` as Array<{ name: string }>;
+    if (!columns.some(column => column.name === "retry_count")) {
+      this.sql`ALTER TABLE ether_slack_events ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0`;
+    }
+    if (!columns.some(column => column.name === "retry_after_at")) {
+      this.sql`ALTER TABLE ether_slack_events ADD COLUMN retry_after_at INTEGER`;
+    }
+  }
+
+  async retrySlackEvent(eventId: string) {
+    this.ensureSlackEventTable();
+    this.ensureSlackRetryColumns();
+    const now = Date.now();
+    const claimed = this.sql`UPDATE ether_slack_events
+      SET status = 'ready', retry_count = retry_count + 1, retry_after_at = NULL,
+        updated_at = datetime('now')
+      WHERE event_id = ${eventId} AND status = 'rate_limited'
+        AND retry_after_at <= ${now}
+      RETURNING retry_count` as Array<{ retry_count: number }>;
+    if (claimed.length === 0) {
+      const rows = this.sql`SELECT status, retry_after_at FROM ether_slack_events
+        WHERE event_id = ${eventId} LIMIT 1` as Array<{ status: string; retry_after_at: number | null }>;
+      return { accepted: false, status: rows[0]?.status || "not_found",
+        retryAfter: rows[0]?.retry_after_at ? new Date(rows[0].retry_after_at).toISOString() : null };
+    }
+    const retryCount = claimed[0].retry_count;
+    const receipt = await this.startFiber("slack-event", async (ctx) => {
+      ctx.stash({ eventId, retryCount });
+      try {
+        await this.processSlackEvent(eventId);
+      } catch {
+        this.sql`UPDATE ether_slack_events SET status = 'failed', text = '',
+          reply_text = NULL, updated_at = datetime('now')
+          WHERE event_id = ${eventId} AND status NOT IN ('delivered', 'delivery_uncertain')`;
+        throw new Error("Slack retry processing failed");
+      }
+    }, { idempotencyKey: `slack:${eventId}:retry:${retryCount}`, metadata: { eventId, retryCount } });
+    return { accepted: receipt.accepted, status: receipt.status };
+  }
+
   async listSlackActivity() {
     this.ensureSlackEventTable();
+    this.ensureSlackRetryColumns();
     const events = this.sql`SELECT event_id, event_type, status, created_at, updated_at
       FROM ether_slack_events ORDER BY created_at DESC LIMIT 20` as Array<{
         event_id: string; event_type: string; status: string; created_at: string; updated_at: string;
@@ -262,6 +306,15 @@ export class EtherAgent extends Think<Env> {
     }
     let result: { ok?: boolean } = {};
     try { result = await response.json() as { ok?: boolean }; } catch { /* invalid response */ }
+    if (response.status === 429) {
+      const retryAfterHeader = Number(response.headers.get("retry-after") || "60");
+      const retryAfterSeconds = Number.isFinite(retryAfterHeader)
+        ? Math.max(1, Math.min(3600, retryAfterHeader)) : 60;
+      this.sql`UPDATE ether_slack_events SET status = 'rate_limited',
+        retry_after_at = ${Date.now() + retryAfterSeconds * 1000},
+        text = '', updated_at = datetime('now') WHERE event_id = ${eventId}`;
+      return;
+    }
     if (!response.ok || result.ok !== true) {
       this.sql`UPDATE ether_slack_events SET status = 'failed', text = '',
         reply_text = NULL, updated_at = datetime('now') WHERE event_id = ${eventId}`;
@@ -380,6 +433,14 @@ export class EtherAgent extends Think<Env> {
         execute: async () => {
           const control = this.env.ETHER_AGENT.get(this.env.ETHER_AGENT.idFromName("ether-control-plane"));
           return await control.listApprovals();
+        },
+      }),
+      retry_slack_event: tool({
+        description: "Retry one Slack reply only when Slack explicitly rate-limited it and its Retry-After delay has elapsed. Never retry ambiguous delivery.",
+        inputSchema: z.object({ event_id: z.string().min(5).max(80) }),
+        execute: async ({ event_id }) => {
+          const inbox = this.env.ETHER_AGENT.get(this.env.ETHER_AGENT.idFromName("ether-slack-inbox"));
+          return await inbox.retrySlackEvent(event_id);
         },
       }),
       slack_activity: tool({
