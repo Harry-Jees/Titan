@@ -129,7 +129,7 @@ function Chat({ accessKey, onDisconnect }: { accessKey: string; onDisconnect: ()
           <p className="welcome-copy">I'm ETHER. I can research the web, retain the things you ask me to remember, and help move your work forward.</p>
           <div className="suggestions">
             {["What can you do right now?","Research the latest developments in AI agents.","Help me organise my priorities."].map(item =>
-              <button key={item} className="suggestion" onClick={() => sendMessage({ text: item })}>{item}<span>↗</span></button>
+              <button key={item} className="suggestion" disabled={stopped} onClick={() => { if (!stopped) sendMessage({ text: item }); }}>{item}<span>↗</span></button>
             )}
           </div>
         </div> : <div className="messages">
