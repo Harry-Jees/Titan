@@ -29,7 +29,7 @@ npm run typecheck
 npm run dev
 ```
 
-Open the local Vite URL. Enter the access key to exchange it for a 15-minute signed session token. The key is not stored by the browser. Each browser tab uses its own named agent session.
+Open the local Vite URL. Enter the access key to exchange it for a 15-minute signed session token. The key is held in application memory only (not local or session storage) and exchanged for a fresh 15-minute token on agent connection or reconnect. Each browser tab uses its own named agent session.
 
 ## Deploy
 
