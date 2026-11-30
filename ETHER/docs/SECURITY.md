@@ -2,7 +2,7 @@
 
 ## Implemented
 - Agent routes are protected by signed, short-lived session JWTs.
-- The long-lived access key is exchanged through a same-origin POST request and never placed in a WebSocket URL.
+- The long-lived access key is held in application memory only and exchanged through a same-origin POST request for a short-lived token; neither the key nor token is persisted in browser storage, and the key is never placed in a WebSocket URL.
 - Session tokens are HMAC-SHA256 signed, scoped to agent connection, and expire after 15 minutes.
 - Agent WebSocket and HTTP routes validate tokens before routing to the Durable Object.
 - The public health endpoint returns no credentials or user data.
@@ -10,10 +10,11 @@
 - Web search queries a fixed public provider and does not fetch arbitrary user-supplied URLs.
 - Search results are untrusted data.
 - Secrets belong in Wrangler secrets or local `.dev.vars`; never commit real values.
+- Tool audit records capture tool name, status, and timestamps without arguments or private content.
 - Deployments remain manual.
 
 ## Not yet implemented
-This is a single-owner access layer, not a full identity platform. Before real personal use, ETHER needs per-device identity, key rotation/revocation, rate limits, audit events, approval records, emergency STOP, and security tests.
+This is a single-owner access layer, not a full identity platform. Before real personal use, ETHER needs per-device identity, key rotation/revocation, rate limits, approval records, emergency STOP, rate-limit tests, and broader security tests.
 
 No shell, arbitrary browser, email, payment, or account-control capability is enabled in this milestone.
 
