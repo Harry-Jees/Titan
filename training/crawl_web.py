@@ -40,6 +40,8 @@ MAX_HOSTS=CONFIG.max_hosts_per_run
 RECRAWL_INTERVAL=CONFIG.recrawl_interval_seconds
 MAX_QUEUE_SIZE=CONFIG.max_queue_size
 MAX_VALIDATOR_ENTRIES=MAX_QUEUE_SIZE
+MAX_CHECKPOINT_BYTES = 16_000_000
+MAX_CHECKPOINT_LIST_ITEMS = 100_000
 MAX_FETCH_ATTEMPTS=3
 RETRYABLE_STATUS_CODES={408,425,429,500,502,503,504}
 MAX_RETRY_DELAY_SECONDS=30
@@ -554,16 +556,62 @@ def extract(url:str,html:bytes,final_url:str):
             "license_note":"Check source terms before reuse for training."}
 
 
+
+def _read_checkpoint_candidate(path: Path) -> dict | None:
+    """Read a bounded, structurally valid checkpoint without mutating it."""
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_CHECKPOINT_BYTES + 1)
+        if len(raw) > MAX_CHECKPOINT_BYTES:
+            return None
+        value = json.loads(raw)
+    except (OSError, UnicodeError, ValueError):
+        return None
+
+    if not isinstance(value, dict):
+        return None
+    for field in ("seen_urls", "seen_hashes", "remaining_queue", "hosts_touched"):
+        entries = value.get(field)
+        if entries is None:
+            continue
+        if (
+            not isinstance(entries, list)
+            or len(entries) > MAX_CHECKPOINT_LIST_ITEMS
+            or any(not isinstance(item, str) for item in entries)
+        ):
+            return None
+    for field in ("last_crawled_at", "http_validators"):
+        entries = value.get(field)
+        if entries is not None and not isinstance(entries, dict):
+            return None
+    return value
+
+
+def _load_checkpoint(path: Path) -> dict:
+    """Prefer the committed checkpoint; recover a complete atomic temp snapshot if needed."""
+    primary = _read_checkpoint_candidate(path)
+    if primary is not None:
+        return primary
+
+    temporary_path = path.with_name(path.name + ".tmp")
+    temporary = _read_checkpoint_candidate(temporary_path)
+    if temporary is not None:
+        print("Recovered crawler checkpoint from valid temporary snapshot.", file=sys.stderr)
+        return temporary
+
+    if path.exists() or temporary_path.exists():
+        print(
+            "Ignoring invalid crawler checkpoint and temporary snapshot; starting with a bounded fresh frontier.",
+            file=sys.stderr,
+        )
+    return {}
+
+
 def _run_crawl():
     if not SEEDS.exists(): raise SystemExit(f"Seed list missing: {SEEDS}")
     seeds=[line.strip() for line in SEEDS.read_text(encoding="utf-8").splitlines() if line.strip() and not line.lstrip().startswith("#")]
     state={"seen_urls":[],"seen_hashes":[],"last_crawled_at":{},"remaining_queue":[]}
-    if STATE.exists():
-        try:
-            loaded=json.loads(STATE.read_text(encoding="utf-8"))
-            if isinstance(loaded,dict): state.update(loaded)
-        except (OSError,ValueError):
-            print("Ignoring unreadable crawler checkpoint; starting with a bounded fresh frontier.",file=sys.stderr)
+    state.update(_load_checkpoint(STATE))
 
     seen_urls=set(state.get("seen_urls",[]))
     seen_hashes=set(state.get("seen_hashes",[]))
