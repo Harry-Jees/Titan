@@ -15,7 +15,7 @@
 - Deployments remain manual.
 
 ## Not yet implemented
-This is a single-owner access layer, not a full identity platform. Before real personal use, ETHER needs per-device identity, key rotation/revocation, rate limits, approval records, rate limits, tests, and broader security controls.
+This is a single-owner access layer, not a full identity platform. Before real personal use, ETHER needs per-device identity, key rotation/revocation, rate limits, approval records, and broader security tests.
 
 No shell, arbitrary browser, email, payment, or account-control capability is enabled in this milestone.
 
