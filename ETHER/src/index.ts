@@ -1,5 +1,6 @@
 import { routeAgentRequest, type FiberRecoveryContext } from "agents";
 import { normalizeSlackEvent, verifySlackSignature, type SlackEventEnvelope, type SlackEventInput } from "./slack-security";
+import { normalizeApprovalRequest } from "./approval-security";
 import { Think, type Session } from "@cloudflare/think";
 import { tool } from "ai";
 import { z } from "zod";
@@ -113,6 +114,10 @@ export class EtherAgent extends Think<Env> {
   }
 
   async createApproval(action: string, summary: string) {
+    const request = normalizeApprovalRequest(action, summary);
+    if (!request) throw new Error("Approval request is invalid");
+    action = request.action;
+    summary = request.summary;
     this.ensureApprovalTable();
     const id = crypto.randomUUID();
     const now = Date.now();
