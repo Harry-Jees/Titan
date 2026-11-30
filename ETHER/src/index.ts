@@ -1,6 +1,7 @@
 import { routeAgentRequest, type FiberRecoveryContext } from "agents";
 import { normalizeSlackEvent, verifySlackSignature, type SlackEventEnvelope, type SlackEventInput } from "./slack-security";
 import { normalizeApprovalRequest } from "./approval-security";
+import { slackRetryDelaySeconds } from "./slack-retry";
 import { Think, type Session } from "@cloudflare/think";
 import { tool } from "ai";
 import { z } from "zod";
@@ -309,9 +310,7 @@ export class EtherAgent extends Think<Env> {
     let result: { ok?: boolean } = {};
     try { result = await response.json() as { ok?: boolean }; } catch { /* invalid response */ }
     if (response.status === 429) {
-      const retryAfterHeader = Number(response.headers.get("retry-after") || "60");
-      const retryAfterSeconds = Number.isFinite(retryAfterHeader)
-        ? Math.max(1, Math.min(3600, retryAfterHeader)) : 60;
+      const retryAfterSeconds = slackRetryDelaySeconds(response.headers.get("retry-after"));
       this.sql`UPDATE ether_slack_events SET status = 'rate_limited',
         retry_after_at = ${Date.now() + retryAfterSeconds * 1000},
         text = '', updated_at = datetime('now') WHERE event_id = ${eventId}`;
