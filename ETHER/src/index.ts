@@ -99,7 +99,14 @@ export class EtherAgent extends Think<Env> {
         ${event.userId}, ${event.messageTs}, ${event.threadTs}, ${event.text})`;
     const receipt = await this.startFiber("slack-event", async (ctx) => {
       ctx.stash({ eventId: event.eventId });
-      await this.processSlackEvent(event.eventId);
+      try {
+        await this.processSlackEvent(event.eventId);
+      } catch {
+        this.sql`UPDATE ether_slack_events SET status = 'failed',
+          text = '', reply_text = NULL, updated_at = datetime('now')
+          WHERE event_id = ${event.eventId}`;
+        throw new Error("Slack event processing failed");
+      }
     }, { idempotencyKey: `slack:${event.eventId}`, metadata: { eventId: event.eventId } });
     return { accepted: receipt.accepted, status: receipt.status };
   }
