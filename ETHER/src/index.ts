@@ -112,6 +112,14 @@ export class EtherAgent extends Think<Env> {
   }
   async acceptSlackEvent(event: SlackEventInput) {
     this.ensureSlackEventTable();
+    const retentionCutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    await this.deleteFibers({
+      status: ["completed", "error", "aborted"],
+      settledBefore: retentionCutoff,
+    });
+    this.sql`DELETE FROM ether_slack_events
+      WHERE created_at < datetime('now', '-30 days')
+      AND status IN ('delivered', 'failed', 'delivery_uncertain')`;
     this.sql`INSERT OR IGNORE INTO ether_slack_events
       (event_id, team_id, event_type, channel_id, user_id, message_ts, thread_ts, text)
       VALUES (${event.eventId}, ${event.teamId}, ${event.eventType}, ${event.channelId},
