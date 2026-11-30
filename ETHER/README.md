@@ -13,6 +13,10 @@ ETHER is a personal autonomous agent hosted on Cloudflare. It lives in this fold
 - Private access key never placed in the WebSocket URL
 - GitHub Actions typecheck, Vite build, and Wrangler dry-run
 
+## Slack integration
+
+Slack is a planned first-class communication surface for ETHER. The approved design is limited to DMs and explicit @mentions in the existing Harry Jees workspace, with no broad channel reading. See [docs/SLACK.md](docs/SLACK.md) for the exact approved scopes, event subscriptions, security design, and implementation status. The integration is not yet deployed or operational.
+
 ## Local setup
 
 Use Node.js 24 or newer:
