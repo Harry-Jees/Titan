@@ -35,3 +35,7 @@ The Slack Events API receiver verifies the raw request body using HMAC-SHA256 an
 Accepted events are deduplicated by Slack event ID and admitted to a durable fiber. Each Slack conversation is routed to a separate Think session. Inbound text and generated reply text are stored temporarily in the inbox Durable Object while pending and cleared at terminal status; they are not copied into the tool audit table. If a send attempt has an ambiguous network result, delivery is marked uncertain and is not automatically repeated to avoid duplicate messages.
 
 Slack is not configured until the required secrets and owner/workspace IDs are supplied as Worker configuration. The webhook is not considered operational until signed events and reply delivery are verified in the owner's workspace.
+
+## Think capability allowlist
+
+Think's default workspace tools are not exposed to the model. ETHER sets a per-turn allowlist containing only its explicit audited tools and the two memory-context tools. MCP tools are disabled, no skills are loaded, and the optional shell-script runtime is replaced with a fail-closed stub at build time. This prevents accidental exposure of workspace file read/write/delete tools or shell execution through Think defaults.
