@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { useAgent } from "agents/react";
@@ -69,6 +69,15 @@ function Chat({ accessKey, onDisconnect }: { accessKey: string; onDisconnect: ()
   const [stopped, setStopped] = useState(false);
   const [controlBusy, setControlBusy] = useState(false);
   const busy = status === "submitted" || status === "streaming";
+
+  useEffect(() => {
+    let active = true;
+    fetch("/control/status", { method: "POST", headers: { Authorization: `Bearer ${accessKey}` } })
+      .then(response => response.ok ? response.json() as Promise<{ stopped: boolean }> : null)
+      .then(result => { if (active && result) setStopped(result.stopped); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [accessKey]);
 
   async function toggleStop() {
     setControlBusy(true);
