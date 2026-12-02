@@ -100,6 +100,7 @@ MAX_SITEMAP_EXPANDED_BYTES = 8_000_000
 MAX_SITEMAP_COMPRESSION_RATIO = 20
 MAX_SITEMAP_ELEMENTS = 100_000
 MAX_SITEMAP_DEPTH = 32
+MAX_SITEMAP_INDEX_DEPTH = 4
 MAX_SITEMAP_LOCATIONS = 5_000
 
 
@@ -469,6 +470,19 @@ def sitemap_urls(seed: str, budget: int, *, should_stop=None) -> list[str]:
         f"{parsed_seed.scheme}://{parsed_seed.netloc}/sitemap.xml",
     ]
     queue = deque()
+    seen_maps = set()
+    queued_maps = set()
+
+    def enqueue_sitemap(link: str, depth: int) -> None:
+        if (
+            depth > MAX_SITEMAP_INDEX_DEPTH
+            or link in seen_maps
+            or link in queued_maps
+            or len(queue) >= MAX_SITEMAP_LOCATIONS
+        ):
+            return
+        queue.append((link, depth))
+        queued_maps.add(link)
 
     for candidate in candidates:
         if stop_requested():
@@ -483,20 +497,16 @@ def sitemap_urls(seed: str, budget: int, *, should_stop=None) -> list[str]:
                         return found
                     if line.lower().startswith("sitemap:"):
                         link = clean_url(line.split(":", 1)[1].strip())
-                        if (
-                            link
-                            and urlparse(link).netloc == parsed_seed.netloc
-                            and len(queue) < MAX_SITEMAP_LOCATIONS
-                        ):
-                            queue.append(link)
+                        if link and urlparse(link).netloc == parsed_seed.netloc:
+                            enqueue_sitemap(link, 0)
         else:
-            queue.append(candidate)
+            enqueue_sitemap(candidate, 0)
 
-    seen_maps = set()
     while queue and len(found) < budget and len(seen_maps) < 500 and not BUDGET_EXHAUSTED:
         if stop_requested():
             break
-        sitemap = queue.popleft()
+        sitemap, sitemap_depth = queue.popleft()
+        queued_maps.discard(sitemap)
         if (
             sitemap in seen_maps
             or not public_url(sitemap)
@@ -531,13 +541,9 @@ def sitemap_urls(seed: str, budget: int, *, should_stop=None) -> list[str]:
         for link in nested:
             if stop_requested():
                 break
-            if len(queue) >= MAX_SITEMAP_LOCATIONS:
-                break
-            if link not in seen_maps and link not in queue:
-                queue.append(link)
+            enqueue_sitemap(link, sitemap_depth + 1)
 
     return found
-
 
 def extract(url:str,html:bytes,final_url:str):
     if not public_url(final_url): return None
