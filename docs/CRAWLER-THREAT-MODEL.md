@@ -64,8 +64,10 @@ The adapter disables ambient proxies and refuses TLS verification opt-out.
   most twice, using bounded exponential backoff and numeric Retry-After values
   capped at 30 seconds. Backoff and host pacing count against the run deadline.
 - Sitemap parsing has additional hard limits: 8 MB expanded bytes, a 20:1
-  gzip expansion ratio, 100,000 XML elements, nesting depth 32, 5,000
-  discovered locations per sitemap and at most 500 sitemap documents per seed.
+  gzip expansion ratio, 100,000 XML elements, XML nesting depth 32, nested
+  sitemap-index depth 4, 5,000 discovered locations per sitemap and at most
+  500 sitemap documents per seed. Page discovery is sitemap-only; arbitrary
+  links extracted from page bodies are not recursively followed.
   Gzip data is read through a bounded stream before XML parsing.
 - HTML extraction is limited to the response byte cap and truncates stored
   text to 250,000 characters.
@@ -120,9 +122,10 @@ as crawler configuration. Domain matching includes the exact hostname and
 its subdomains; deny rules take precedence over allow rules.
 
 The sitemap parser also has fixed internal ceilings: expanded payload 8 MB,
-gzip expansion ratio 20:1, 100,000 XML elements, nesting depth 32, 5,000
-locations per sitemap and 500 sitemap documents per seed. These are code
-constants, not user-overridable environment settings.
+gzip expansion ratio 20:1, 100,000 XML elements, XML nesting depth 32,
+sitemap-index depth 4, 5,000 locations per sitemap and 500 sitemap documents
+per seed. Page links are not recursively followed; page discovery is sitemap-only.
+These are code constants, not user-overridable environment settings.
 
 The scheduled workflow sets a 600-successful-fetch target per run and a
 55-minute job timeout. It overrides the Python deadline to 40 minutes to leave
