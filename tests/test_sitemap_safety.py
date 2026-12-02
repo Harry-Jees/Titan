@@ -97,9 +97,6 @@ class SitemapSafetyTests(unittest.TestCase):
                 )
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_nested_sitemap_index_depth_is_bounded(self):
         seed = "https://docs.example.org"
         root = "https://docs.example.org/root.xml"
@@ -117,7 +114,7 @@ if __name__ == "__main__":
         def fake_request(url, **kwargs):
             requested.append(url)
             if url.endswith("/robots.txt"):
-                return f"Sitemap: {root}\\n".encode(), url, 200
+                return b"Sitemap: " + root.encode("ascii") + bytes([10]), url, 200
             if url == "https://docs.example.org/sitemap.xml":
                 return b"", url, 404
             if url == root:
@@ -131,7 +128,6 @@ if __name__ == "__main__":
             patch.object(crawl_web, "request_once", side_effect=fake_request),
             patch.object(crawl_web, "allowed", return_value=True),
             patch.object(crawl_web, "BUDGET_EXHAUSTED", False),
-            patch.object(crawl_web, "control_reason", return_value=None),
         ):
             pages = crawl_web.sitemap_urls(seed, 10, should_stop=lambda: None)
 
@@ -139,3 +135,7 @@ if __name__ == "__main__":
         self.assertIn(root, requested)
         self.assertIn(child, requested)
         self.assertNotIn(grandchild, requested)
+
+
+if __name__ == "__main__":
+    unittest.main()
